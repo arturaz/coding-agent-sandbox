@@ -1,0 +1,241 @@
+# The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
+# settings, settings that must fail, and on Linux a VM that runs the sandbox
+# (vm.nix).
+{
+  pkgs,
+  home-manager,
+  mkAgentSandbox,
+  self,
+}:
+let
+  inherit (pkgs) lib;
+  inherit (pkgs.stdenv.hostPlatform) isLinux system;
+  access = self.lib.access;
+
+  # The settings of a team: other domains, a TCP server, a path to read and one to
+  # hide, a mode of its own with ssh, and only Claude Code.
+  team = {
+    programs.agent-sandbox = {
+      presets.nixCache = false;
+      domains."gitlab.example.com" = access.readOnly;
+      tcp."db.example.com:5432" = { };
+      readOnly = [ "~/.config/team-tool" ];
+      homeHidden = [ ".config/team-secrets" ];
+      enabledAgents = [ "claude" ];
+
+      modes.deploy = {
+        use = "a deploy of the team's service.";
+        domains."registry.example.com" = access.readOnly;
+        system = true;
+
+        ssh.web = {
+          host = "web.example.com";
+          user = "agent";
+          key = "~/.ssh/agent-sandbox/deploy-web";
+        };
+      };
+    };
+  };
+
+  # The modules of settings with all agents. Without them, the settings fail only for
+  # the missing `enabledAgents`.
+  withAllAgents = module: [
+    self.lib.allAgents
+    module
+  ];
+
+  # Settings that the evaluation must refuse (as lists of modules), each with what is
+  # wrong.
+  wrong = {
+    "no enabledAgents" = [ ];
+
+    "an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.enabledAgents = [ "not-an-agent" ];
+    };
+
+    "a domain that is not a name" = withAllAgents {
+      programs.agent-sandbox.domains."Not_A_Domain" = access.readOnly;
+    };
+
+    "a TCP server without a valid port" = withAllAgents {
+      programs.agent-sandbox.tcp."db:99999" = { };
+    };
+
+    "an absolute path to read" = withAllAgents {
+      programs.agent-sandbox.readOnly = [ "/etc/shadow" ];
+    };
+
+    "the agents' home over the unsandboxed installs" = withAllAgents {
+      programs.agent-sandbox.home = "~/.local/share";
+    };
+
+    "a fixed file outside the agents' home" = withAllAgents {
+      programs.agent-sandbox.agents.claude.fixedFiles."../.bashrc" = "";
+    };
+
+    "a safe project setting that is not true" = withAllAgents {
+      programs.agent-sandbox.agents.claude.safeProjectSettings.".mcp.json".mcpServers = false;
+    };
+
+    "a summarized directory that is not watched" = withAllAgents {
+      programs.agent-sandbox.agents.claude.watched.summarized.".claude/plugins" = "Not watched.";
+    };
+
+    "a domain of all agents that an agent has too" = withAllAgents {
+      programs.agent-sandbox.domains."api.anthropic.com" = access.readOnly;
+    };
+
+    "a mode whose name is not a word" = withAllAgents {
+      programs.agent-sandbox.modes."Deploy Web".use = "a deploy.";
+    };
+
+    "a mode without use" = withAllAgents {
+      programs.agent-sandbox.modes.deploy = { };
+    };
+
+    "a mode with the name unsandboxed" = withAllAgents {
+      programs.agent-sandbox.modes.unsandboxed.use = "all.";
+    };
+
+    "no mode sandbox" = withAllAgents {
+      programs.agent-sandbox.modes = lib.mkForce { other.use = "other work."; };
+    };
+
+    "the mode sandbox with all of the network" = withAllAgents {
+      programs.agent-sandbox.modes.sandbox.network = "open";
+    };
+
+    "the mode sandbox with the Nix daemon" = withAllAgents {
+      programs.agent-sandbox.modes.sandbox.nix = true;
+    };
+
+    "the home mode with the Nix daemon" = withAllAgents {
+      programs.agent-sandbox.modes.home.nix = true;
+    };
+
+    "the home mode with a domain" = withAllAgents {
+      programs.agent-sandbox.modes.home.domains."gitlab.example.com" = access.readOnly;
+    };
+
+    "a mode with a domain that is not a name" = withAllAgents {
+      programs.agent-sandbox.modes.deploy = {
+        use = "a deploy.";
+        domains."Not_A_Domain" = access.readOnly;
+      };
+    };
+
+    "an ssh key that the home mode shows" = withAllAgents {
+      programs.agent-sandbox.modes.deploy = {
+        use = "a deploy.";
+        ssh.web = {
+          host = "web.example.org";
+          user = "agent";
+          key = "~/keys/web";
+        };
+      };
+    };
+
+    "an ssh host whose name is not a word" = withAllAgents {
+      programs.agent-sandbox.modes.deploy = {
+        use = "a deploy.";
+        ssh."-oProxyCommand=x" = {
+          host = "web.example.org";
+          user = "agent";
+          key = "~/.ssh/web";
+        };
+      };
+    };
+
+    "an ssh user with a space" = withAllAgents {
+      programs.agent-sandbox.modes.deploy = {
+        use = "a deploy.";
+        ssh.web = {
+          host = "web.example.org";
+          user = "agent x";
+          key = "~/.ssh/web";
+        };
+      };
+    };
+
+    "a profile for an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.profiles.not-an-agent.work.default = true;
+    };
+
+    "a profile whose name is not a word" = withAllAgents {
+      programs.agent-sandbox.profiles.claude."Work Profile".default = true;
+    };
+
+    "a profile with a reserved name" = withAllAgents {
+      programs.agent-sandbox.profiles.claude.mode.default = true;
+    };
+
+    "profiles with no default" = withAllAgents {
+      programs.agent-sandbox.profiles.claude = {
+        personal = { };
+        work = { };
+      };
+    };
+
+    "profiles with two defaults" = withAllAgents {
+      programs.agent-sandbox.profiles.claude = {
+        personal.default = true;
+        work.default = true;
+      };
+    };
+  };
+
+  # Those of `wrong` that evaluate: none must.
+  accepted = lib.filterAttrs (
+    _: modules:
+    (builtins.tryEval
+      (mkAgentSandbox {
+        inherit pkgs modules;
+      }).drvPath
+    ).success
+  ) wrong;
+in
+{
+  standalone = self.packages.${system}.default;
+
+  team = mkAgentSandbox {
+    inherit pkgs;
+    modules = [ team ];
+  };
+
+  profiles = mkAgentSandbox {
+    inherit pkgs;
+    modules = withAllAgents {
+      programs.agent-sandbox.profiles.claude = {
+        personal.default = true;
+        work = { };
+      };
+    };
+  };
+
+  home-manager =
+    (home-manager.lib.homeManagerConfiguration {
+      inherit pkgs;
+
+      modules = [
+        self.homeManagerModules.default
+        team
+        {
+          home.username = "check";
+          home.homeDirectory = if isLinux then "/home/check" else "/Users/check";
+          home.stateVersion = "26.05";
+          programs.agent-sandbox.enable = true;
+        }
+      ];
+    }).activationPackage;
+
+  wrong-settings-fail =
+    lib.throwIf (accepted != { })
+      "These wrong settings evaluate, but must fail: ${lib.concatStringsSep ", " (lib.attrNames accepted)}."
+      (pkgs.runCommand "wrong-settings-fail" { } "touch $out");
+}
+// lib.optionalAttrs isLinux {
+  vm = import ./vm.nix {
+    inherit pkgs mkAgentSandbox;
+    inherit (self.lib) allAgents;
+  };
+}

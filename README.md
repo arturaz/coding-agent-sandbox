@@ -1,0 +1,212 @@
+# coding-agent-sandbox
+
+Claude Code (`claude`), Codex (`codex`) and the Antigravity CLI (`agy`), each in a
+sandbox, on Linux and macOS, as a Nix flake.
+
+An agent in the sandbox reads and changes only your project. It does not see the other
+files of your home (ssh keys, the logins of `gh` and the clouds, browser profiles),
+and it cannot push as you. It reaches only a list of network domains, and on each
+domain only the requests that it needs: for example, GitHub only to read and fetch,
+npm only to read. Thus a prompt injection (in a web page, an issue or a dependency)
+that tells the agent to send your files somewhere finds nothing to send and no way
+out.
+
+- **Linux:** [bubblewrap](https://github.com/containers/bubblewrap) shows the agent
+  only the project, the system and a home of its own.
+  [nono](https://github.com/nolabs-ai/nono) inside it lets the agent reach only the
+  listed domains.
+- **macOS:** nono with Seatbelt, the sandbox of macOS, does both.
+
+## The commands
+
+For each agent (here `claude`):
+
+- `claude`: the agent in the sandbox. Use it for most work.
+- `claude-mode <mode>`: the agent in another mode. `claude-mode --help` shows the
+  danger of each mode and when to use it. `claude-mode --details` shows exactly what
+  each mode can read, write and reach.
+  - `open-network`: the sandbox, with all of the network (for the login).
+  - `nix`: the sandbox, and the Nix daemon (`nix build`). The daemon builds outside
+    the sandbox, with all of the network, thus its danger is high. `claude` alone has
+    no Nix daemon.
+  - `system`: the sandbox, and commands that only show the system (`systemctl
+    status`, `journalctl`, `ps`, ...).
+  - `home`: your home read-only, without the credentials, and only the agent's API.
+  - `unsandboxed`: no sandbox, only after you type `CONFIRM`.
+  - Your own modes (`programs.agent-sandbox.modes`), for example one with more
+    domains, or with ssh to some hosts.
+- `claude-move-settings`: moves your settings and login into the sandbox's home.
+
+With `programs.agent-sandbox.profiles`, one agent can have multiple isolated logins
+(for example, `claude-personal` and `claude-work`). Each profile gets its own sandbox
+home, commands and unsandboxed config directory. Set `default = true` on one profile
+so that `claude` uses it.
+
+Also `agent-shell` (a shell in the same sandbox, to see what the agents see) and
+`agent-denials` (the requests that the proxy refused, to find a missing domain).
+
+When an agent connects to a domain that is not listed, a dialog asks you: deny it,
+allow it once, or allow it for the session (`programs.agent-sandbox.approvals`).
+
+[docs/agent-sandbox.md](docs/agent-sandbox.md) tells what the sandbox shows, how the
+network works, and what an agent can still do.
+
+## Install
+
+You need [Nix](https://nixos.org/download) with flakes (Nix, Lix or Determinate Nix).
+First add the binary cache (see [The binary cache](#the-binary-cache)), else your
+machine builds nono and the program itself.
+
+### With Home Manager (also with nix-darwin or NixOS)
+
+Add the flake to your inputs:
+
+```nix
+inputs.coding-agent-sandbox.url = "github:Ace-Waves/coding-agent-sandbox";
+```
+
+Import its module into your home, and turn it on:
+
+```nix
+{
+  imports = [ inputs.coding-agent-sandbox.homeManagerModules.default ];
+  programs.agent-sandbox = {
+    enable = true;
+
+    # The agents to turn on: any of "claude", "codex" and "agy".
+    enabledAgents = [ "claude" ];
+  };
+}
+```
+
+`enabledAgents` has no default: an agent that a later release adds stays off until you
+add it. To turn on all agents, also those of later releases, import
+`inputs.coding-agent-sandbox.lib.allAgents`.
+
+On NixOS, also import `inputs.coding-agent-sandbox.nixosModules.default` into the
+system's configuration: the agents' programs need nix-ld.
+
+### Without Home Manager
+
+With the default settings and all agents:
+
+```sh
+nix profile install github:Ace-Waves/coding-agent-sandbox
+```
+
+To change the settings, make a flake of your own with
+`coding-agent-sandbox.lib.mkAgentSandbox { pkgs; modules = [ ... ]; }`, and install its
+package.
+
+### Without flakes
+
+`default.nix` gives the same outputs:
+
+```nix
+(import (fetchTarball "https://github.com/Ace-Waves/coding-agent-sandbox/archive/main.tar.gz")).homeManagerModules.default
+```
+
+### Linux
+
+On Ubuntu 23.10 and later, AppArmor needs Ubuntu's own bubblewrap. See
+[docs/linux.md](docs/linux.md).
+
+### macOS
+
+Before you trust the sandbox on a Mac, do the checks in
+[docs/verify-macos.md](docs/verify-macos.md).
+
+## The first start
+
+Run `claude` (or `codex`, `agy`) in a project. The first time, the sandbox installs it
+into the sandbox's home. At the first start of each day, it asks whether to update the
+agent when a new version is available (docs/agent-sandbox.md, "Installs and updates"). To keep your settings and login, stop all sessions of the agent and
+run `claude-move-settings` first. Else log in with `claude-mode open-network`.
+
+Before each start, the sandbox shows what changed in the files that all sessions use
+(MCP servers, skills), and asks. Type `d` to see the changes in jjui, or in the command
+of `programs.agent-sandbox.reviewCommand` (docs/agent-sandbox.md, "Review the
+changes").
+
+## Settings for a team
+
+All settings are `programs.agent-sandbox.*`. A team puts its settings into one module,
+and each person imports it:
+
+```nix
+{ coding-agent-sandbox, ... }:
+{
+  programs.agent-sandbox = {
+    # Sets of domains: github, npm and nixCache are on by default.
+    presets.maven = true;
+
+    # More domains, each with only the requests that the agents need.
+    domains."gitlab.example.com" = coding-agent-sandbox.lib.access.readOnly;
+
+    # A TCP server (a database): the agent connects to 127.0.0.1:5432.
+    tcp."db.example.com:5432" = { };
+
+    # Paths of the home that all agents read, and paths that the home mode hides.
+    readOnly = [ "~/.config/team-tool" ];
+    homeHidden = [ ".config/team-secrets" ];
+
+    # Only Claude Code. A person can add more agents in their own settings: the
+    # definitions merge.
+    enabledAgents = [ "claude" ];
+
+    # A mode of the team: `claude-mode deploy`. The agent runs `ssh web <command>`,
+    # with a key of this mode only.
+    modes.deploy = {
+      use = "a deploy of the service.";
+      domains."registry.example.com" = coding-agent-sandbox.lib.access.readOnly;
+      ssh.web = {
+        host = "web.example.com";
+        user = "agent";
+        key = "~/.ssh/agent-sandbox/deploy-web";
+      };
+    };
+  };
+}
+```
+
+A definition of `readOnly` or `homeHidden` adds to the default list. Each domain and
+each TCP server is a way for an agent to send data out, so add one only for a reason.
+The same applies to a mode: `claude-mode --help` shows its danger. See
+[docs/agent-sandbox.md](docs/agent-sandbox.md#your-own-modes).
+See [docs/agent-sandbox.md](docs/agent-sandbox.md#changing-what-the-sandbox-shows).
+
+## The binary cache
+
+The flake's packages (nono with a patch, and the Scala Native program) are in a binary
+cache on GitHub Pages, signed with the key of the maintainer. Add it to the settings of
+Nix, as root:
+
+```
+extra-substituters = https://ace-waves.github.io/coding-agent-sandbox
+extra-trusted-public-keys = coding-agent-sandbox-1:PUBLIC_KEY
+```
+
+- Nix and Lix: `/etc/nix/nix.conf`, then restart the Nix daemon.
+- Determinate Nix: `/etc/nix/nix.custom.conf`.
+- NixOS and nix-darwin: `nix.settings.extra-substituters` and
+  `nix.settings.extra-trusted-public-keys`.
+
+The cache has the builds of the flake's own nixpkgs only. Thus do not set
+`inputs.coding-agent-sandbox.inputs.nixpkgs.follows`.
+
+## Development
+
+- `nix flake check`: builds the packages, a Home Manager home and a team's settings,
+  checks that wrong settings fail, and on Linux runs a VM with the sandbox
+  (`tests/`).
+- The program: `scala/` and `project.scala` (Scala Native, with scala-cli). After a
+  change to the dependencies, update `depsHash` in `packages/agent-sandbox.nix`.
+- [AGENTS.md](AGENTS.md) has the rules for the code.
+
+## License
+
+Copyright 2026 Ace Waves UAB. Author: Artūras Šlajus.
+
+The [Blue Oak Model License 1.0.0](LICENSE.md), except
+`packages/nono/encoded-slash.patch`, a patch of nono's source code, which is under
+nono's license, the Apache License 2.0.

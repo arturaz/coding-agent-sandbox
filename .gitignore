@@ -1,0 +1,9 @@
+# scala-cli and Metals
+.scala-build/
+.metals/
+.bsp/
+.vscode/
+
+# nix build
+result
+result-*

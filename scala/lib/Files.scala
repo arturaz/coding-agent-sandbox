@@ -1,0 +1,148 @@
+// Files and directories: temporary ones, the user's state and settings, reading and
+// writing files whole, private files, mount points.
+package agentsandbox.lib
+
+import cats.effect.{IO, Resource}
+import cats.syntax.all.*
+
+/** A file mode, as install's -m takes it: `0755`. */
+object FileMode extends TextNewtype:
+  extension (mode: FileMode)
+    /** As `stat -c %a` shows it: without the leading zeros. */
+    def asStat: String = mode.unwrap.dropWhile(_ == '0')
+type FileMode = FileMode.Type
+
+/** A SHA-256 hash, in hexadecimal. */
+object Sha256 extends TextNewtype
+type Sha256 = Sha256.Type
+
+/** A file and the SHA-256 of its content. */
+final case class FileHash(file: os.Path, hash: Sha256)
+
+object Files:
+
+  /** The SHA-256 of each of `files`, with coreutils' `sha256sum` at `sha256sum`. A file
+    * that it cannot read is not in the result (sha256sum says why on stderr).
+    */
+  def sha256(sha256sum: os.Path, files: Vector[os.Path]): IO[Vector[FileHash]] =
+    if files.isEmpty then IO.pure(Vector.empty)
+    else
+      // `--zero`: each line ends with NUL, and a name with a newline is not escaped.
+      Proc
+        .output(os.proc(sha256sum, "--zero", "--", files), os.pwd, newlines = Newlines.Kept)
+        .map((_, out) =>
+          out.unwrap.split('\u0000').toVector.filter(_.nonEmpty).flatMap(line =>
+            line.split("  ", 2) match
+              case Array(hash, file) => Vector(FileHash(os.Path(file), Sha256(hash)))
+              case _                 => Vector.empty
+          )
+        )
+
+  /** A new temporary directory, removed with everything in it when released. */
+  val tempDir: Resource[IO, os.Path] =
+    Resource.make(IO.blocking(os.temp.dir()))(dir => IO.blocking(os.remove.all(dir)))
+
+  /** As [[tempDir]], but in `base` (e.g. on a disk, for more than fits in RAM). It
+    * removes read-only folders too (a store's).
+    */
+  def tempDirIn(base: os.Path): Resource[IO, os.Path] =
+    Resource.make(IO.blocking(os.temp.dir(dir = base, perms = "rwx------")))(dir =>
+      IO.blocking {
+        os.walk(dir, includeTarget = true, followLinks = false).filter(os.isDir(_, followLinks = false)).foreach(os.perms.set(_, "rwx------"))
+        os.remove.all(dir)
+      }
+    )
+
+  /** As [[tempDir]], but in RAM and only the user's: in `$XDG_RUNTIME_DIR` (a tmpfs of
+    * the user's own), else `/dev/shm`, mode 0700. For files with secrets in them.
+    */
+  val privateTempDir: Resource[IO, os.Path] =
+    Resource.make(IO.blocking {
+      val base = sys.env.get("XDG_RUNTIME_DIR").filter(_.nonEmpty).map(os.Path(_)).getOrElse(os.root / "dev" / "shm")
+      os.temp.dir(dir = base, perms = "rwx------")
+    })(dir => IO.blocking(os.remove.all(dir)))
+
+  /** Where programs keep the user's state: `$XDG_STATE_HOME`, by default
+    * `~/.local/state`.
+    */
+  val stateHome: IO[os.Path] = xdgDir("XDG_STATE_HOME", os.home / ".local" / "state")
+
+  /** Where programs keep the user's settings: `$XDG_CONFIG_HOME`, by default
+    * `~/.config`.
+    */
+  val configHome: IO[os.Path] = xdgDir("XDG_CONFIG_HOME", os.home / ".config")
+
+  /** The directory in the environment variable `name` (XDG's), or `default` if it is
+    * not set.
+    */
+  private def xdgDir(name: String, default: os.Path): IO[os.Path] =
+    IO(sys.env.get(name).filter(_.nonEmpty).map(os.Path(_)).getOrElse(default))
+
+  /** Makes `file` with `text` and mode 0600, and the missing directories above it with
+    * mode 0700. The mode is set when the file is made, so no other user can open it
+    * before. Fails if `file` is there: it never replaces a file.
+    */
+  def writePrivate(file: os.Path, text: String): IO[Unit] = IO.blocking {
+    os.makeDir.all(file / os.up, perms = "rwx------")
+    os.write(file, text, perms = "rw-------")
+  }
+
+  /** Writes `text` into `file`, opened write-only (as the shell's `>`), e.g. a sysfs
+    * attribute. Not `os.write`: on Scala Native, `java.nio`'s `FileChannel.open` (which
+    * os-lib's writes go through) opens every channel read-write (`O_RDWR`, through
+    * `RandomAccessFile`). sysfs refuses that for write-only attributes (a driver's
+    * `unbind`), even to root. `FileOutputStream` opens `O_WRONLY`. Scala Native's
+    * https://github.com/scala-native/scala-native/issues/5260 (its addendum).
+    */
+  def writeOnly(file: os.Path, text: String): IO[Unit] =
+    IO.blocking(scala.util.Using.resource(java.io.FileOutputStream(file.toIO))(_.write(text.getBytes("UTF-8"))))
+
+  /** `path` with every link resolved (as `realpath`), or `path` itself if it cannot be
+    * (it does not exist).
+    */
+  def realPath(path: os.Path): IO[os.Path] =
+    IO.blocking(scala.util.Try(os.Path(path.toNIO.toRealPath())).getOrElse(path))
+
+  /** `file`'s text, if it is a file. */
+  /** Those of `paths` that exist. */
+  def existing(paths: Seq[os.Path]): IO[Vector[os.Path]] = IO.blocking(paths.toVector.filter(os.exists(_)))
+
+  def readIfExists(file: os.Path): IO[Option[String]] =
+    IO.blocking(Option.when(os.isFile(file))(os.read(file)))
+
+  /** Writes `data` (text, bytes) into `file` whole. It writes `<file>.new` next to it,
+    * then moves that over `file`, so a reader never sees it half-written.
+    */
+  def writeWhole(file: os.Path, data: os.Source): IO[Unit] = IO.blocking {
+    val tmp = file / os.up / show"${file.last}.new"
+    os.write.over(tmp, data)
+    os.move.over(tmp, file)
+  }
+
+  /** Makes `link` a symlink to `target`, also over an older link, and the folders above
+    * it. It makes `<link>.new`, then moves that over `link`, so `link` is never missing.
+    */
+  def linkOver(link: os.Path, target: os.Path): IO[Unit] = IO.blocking {
+    val tmp = link / os.up / show"${link.last}.new"
+    os.makeDir.all(link / os.up)
+    val _ = os.remove(tmp)
+    os.symlink(tmp, target)
+    os.move.over(tmp, link)
+  }
+
+  /** Whether `path` is a regular file with one name: not a symbolic link, and no other
+    * hard link. A program that can write the other name could change the file.
+    */
+  def isSoleLink(path: os.Path): IO[Boolean] = IO.blocking {
+    import scala.scalanative.posix.sys.stat
+    import scala.scalanative.posix.sys.statOps.*
+    import scala.scalanative.unsafe.*
+    Zone {
+      val buf = alloc[stat.stat]()
+      stat.lstat(toCString(path.toString), buf) == 0 && stat.S_ISREG(buf.st_mode) != 0 && buf.st_nlink.toLong == 1L
+    }
+  }
+
+  /** Whether something is mounted at `path` (`mountpoint -q`). */
+  def isMountPoint(path: os.Path): IO[Boolean] =
+    Proc.status(os.proc("mountpoint", "-q", path), os.pwd).map(_.isSuccess)

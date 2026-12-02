@@ -1,0 +1,908 @@
+# How the sandbox works
+
+On Linux, `claude`, `codex` and `agy` run in a [bubblewrap](https://github.com/containers/bubblewrap)
+sandbox. On a Mac, they run in nono with Seatbelt (see [macOS](#macos)). README.md
+says how to install it. An agent can read and change your project. It cannot read the other files of
+your home (ssh keys, the gh login, browser profiles, cloud credentials), and it cannot
+push as you. A prompt injection (in a web page, an issue or a dependency) that tells
+the agent to send such files somewhere thus finds nothing. Inside the sandbox,
+[nono](https://github.com/nolabs-ai/nono) lets the agent reach only a list of network
+domains.
+
+The module `nix/module/` makes these commands for each agent (here for `claude`). It
+does not need Home Manager. It has the settings `programs.agent-sandbox.*`, and its
+result is one package with all the commands (`programs.agent-sandbox.package`):
+
+- `nix/home-manager.nix` (the flake's `homeManagerModules.default`): the module for a
+  Home Manager home. Set `programs.agent-sandbox.enable = true` and
+  `programs.agent-sandbox.enabledAgents`.
+- `nix/standalone.nix` (the flake's `lib.mkAgentSandbox` and `packages.default`): the
+  package without Home Manager, for `nix profile install`. The flake's checks build
+  it, so that the module does not come to need Home Manager.
+- `nix/nixos.nix` (the flake's `nixosModules.default`): what NixOS needs (nix-ld).
+
+The commands of each agent:
+
+- `claude`: the agent in the sandbox. It reads and changes only the project, and
+  reaches only the listed network domains. Use it for most work.
+- `claude-mode <mode>`: the agent in another mode. `claude-mode --help` tells the
+  danger of each mode, what it can reach and when to use it (`Capabilities.summary` in
+  `scala/mains/AgentMode.scala`). `claude-mode --details [<mode>]` shows
+  the exact paths, domains and commands of a mode, from the settings of its sandbox
+  (`accessOf` in `nix/module/sandbox.nix`). Give the agent's own arguments
+  after `--` (`claude-mode home -- --resume`). The modes:
+  - `sandbox`: the same as `claude`.
+  - `open-network`: the sandbox, but the agent reaches all of the network (see
+    [The network](#the-network)), and the Nix daemon.
+  - `nix`: the sandbox, and the Nix daemon: `nix build`, `nix develop`,
+    `nix flake check` (see [The Nix daemon](#the-nix-daemon)).
+  - `system`: the sandbox, and the agent can also see the system: `systemctl status`,
+    `journalctl`, `ps` and other commands that only show (see
+    [The system](#the-system)).
+  - `home`: the agent reads all of your home, except credentials, and sees the system
+    as in `system`. It changes nothing, and reaches only its own API (see
+    [Your home](#your-home)).
+  - `unsandboxed`: the agent without the sandbox. It starts only after you type
+    `CONFIRM` (see [Without the sandbox](#without-the-sandbox)). Only `claude` and
+    `codex` have it.
+  - Your own modes (see [Your own modes](#your-own-modes)).
+- `claude-move-settings`: moves the agent's settings from your home into the
+  sandbox's home (see [Using it](#using-it)).
+
+To see what the agents see, run `agent-shell` in a project. It starts a shell in the
+same sandbox, with the programs of `programs.agent-sandbox.shellPackages` (for
+example, a file manager). The shell can read the files that each of the agents can
+read.
+`agent-shell-mode` starts it in the other modes (`open-network`, `system`, `home`
+and your own). The prompt of each shell starts with the name of its sandbox (for example,
+`(agent-shell-system)`). Thus you see that you are in the sandbox, and in which
+sandbox.
+
+`claude`, `agent-shell` and their modes (except `unsandboxed`) run `agent-sandbox`
+(`scala/mains/AgentSandbox.scala`), which starts nono in bubblewrap, and
+the program in nono. Both files have a list of what the sandbox shows. `claude-mode`
+runs `agent-mode` (`scala/mains/AgentMode.scala`), which starts the
+command of the mode.
+
+These commands are subcommands of one Scala Native program of their own,
+`agent-sandbox` (`scala/`, the flake's package `agent-sandbox`).
+
+An agent runs outside the sandbox only when you start its `unsandboxed` mode and type
+`CONFIRM`. The VS Code extension of Claude Code can run the agent in the sandbox too:
+set its setting `claudeCode.claudeProcessWrapper` to
+`programs.agent-sandbox.claudeVscodeWrapper`. Without it, the extension runs the
+agent outside the sandbox.
+
+On NixOS, the agents' programs need nix-ld (`nix/nixos.nix`), because
+they are generic Linux programs.
+
+## What the agent sees
+
+- **The project**, read-write: the root of the jj or git repository of the current
+  directory. Outside a repository, the current directory. The command does not start in
+  your home directory or above it, because then the project would be all of your home.
+  `.git/config`, `.git/hooks` and `.vscode/` are read-only (see
+  [What it can still do](#what-it-can-still-do)).
+- **Its own home** (`programs.agent-sandbox.home` in `nix/module/default.nix`), in place of your
+  home. The agents keep their logins, settings, history, installs and caches there. All
+  the agents share this home. The agent cannot change its settings and instructions
+  there (see [Fixed files](#fixed-files)). On Linux, each project has its own
+  transcripts and memory of Claude Code (see [The state of each project](#the-state-of-each-project)).
+- **The system**, read-only: `/usr`, `/etc`, `/nix` and the other system directories
+  (`systemPaths` in `nix/module/sandbox-settings.nix`). The list has the
+  directories of all Linux systems. A directory that your system does not have is
+  empty in the sandbox. The sandbox does not show the Nix daemon's socket, thus
+  `nix build` and the other Nix commands that need the store fail. The mode `nix` has
+  them (see [The Nix daemon](#the-nix-daemon)). The sandbox turns on flakes and the
+  `nix` command (`NIX_CONFIG` in `setEnv`,
+  `nix/module/sandbox-settings.nix`), also when your `nix.conf` does not.
+- **Some files of your home**, read-only: the programs of Home Manager
+  (`~/.nix-profile`), and the settings of git, jj and nix. Not `~/.gitconfig`, which has
+  the credential helpers.
+- **`~/.claude/ide`**, read-only, for `/ide` in VS Code (see [/ide](#ide)).
+- **Some environment variables**: the list `keepEnv` in `nix/module/sandbox.nix`. The agent does
+  not get D-Bus, the ssh agent, the keyring or the display. Thus it cannot start a
+  program outside the sandbox through them. Also, Claude Code cannot paste images from
+  the clipboard.
+
+The agent has its own process namespace and its own `/tmp`. It cannot see your other
+processes. When the agent stops, all that it started (for example, a build server)
+stops too.
+
+On Linux, a seccomp filter (`nix/module/seccomp.py`) also refuses two kinds of
+system calls to the agent and to all that it starts:
+
+- A new user namespace. In one, a program gets all capabilities, and can use parts of
+  the kernel that a normal user cannot reach. Many bugs that make a user root start
+  there. nono makes its own user namespace for the network, thus the filter starts
+  in nono, just before the agent.
+- Input into your terminal (`TIOCSTI`, `TIOCLINUX`). Your shell would read it after
+  the agent stops, and run it outside the sandbox. Newer kernels refuse `TIOCSTI` to
+  normal users already (`/proc/sys/dev/tty/legacy_tiocsti`).
+
+Thus a sandbox in the sandbox that uses namespaces does not work. Codex starts with
+`sandbox_mode="danger-full-access"` (`nix/module/agents.nix`), because its own
+sandbox for its commands is bubblewrap. The `/sandbox` of Claude Code does not work
+either. The agents' sandbox does that work.
+
+On macOS, there are no namespaces. The filter for the terminal is not there yet.
+
+## The network
+
+The agent has only its own loopback network, with no DNS. It reaches the internet only
+through nono's proxy, and only over HTTP and HTTPS. The proxy allows only these
+domains, each with a comment that says why:
+
+- `programs.agent-sandbox.domains`: the domains of all agents, for the work on your
+  projects. All agents work by the same rules. The presets add domains
+  (`programs.agent-sandbox.presets.<name>`, `nix/module/presets.nix`):
+  - On by default: `github` (git, and the flake inputs, which the Nix client fetches
+    as it evaluates), `npm` and `nixCache` (the binary cache, and the global flake
+    registry with the channels' tarballs, for names such as `nixpkgs#hello`).
+  - Off by default: `maven` (Maven Central) and `nonoDocs` (nono's website).
+- `agentDomains.<agent>` in `nix/module/sandbox-settings.nix`: the API, the
+  renewal of the login and the updates of one
+  agent. Thus an agent does not reach the API of another agent. `agent-shell` reaches
+  the domains of all agents.
+
+Each domain is a way for an agent to send data out, with a token of its own (for
+example, a `git push` to a repository of someone else). Thus the lists have only what
+the agents use, and each domain gets only the requests that the agents need (`allow`,
+`readOnly` and `any` in `nix/module/lib.nix`). Use `any` (all methods, all
+paths) only for a domain where the agent cannot send data to other persons:
+
+- GitHub: read-only, and git's fetch. `git clone` and `git fetch` work, `git push`
+  does not.
+- npm: read-only, and its audit. `npm install` and `npm audit` work, `npm publish`
+  does not. For packages with a scope, nono needs a patch (see
+  [Scoped npm packages](#scoped-npm-packages)).
+- An agent's API: POST only to the paths of the model's requests, not to the paths that
+  keep data for the key's owner (files, batches). Codex does not reach
+  `api.openai.com` (only the ChatGPT plan).
+
+When a request fails with HTTP status 403 from the proxy, add only that method and
+path, with a comment that says why. To see which requests the proxy refused, run
+`agent-denials` outside the sandbox. Each line has the time, the command (`claude`,
+`agent-shell`), the project, and the reason with the method, the path and the domain:
+
+```
+2026-11-25 17:04:27  claude  /home/you/work/project  endpoint rules denied POST /v1/sessions: no rule matched on api.anthropic.com:443
+```
+
+`agent-denials clear` hides the refused requests until now. After it, `agent-denials`
+shows only the new ones. It does not delete the audit.
+
+It reads nono's audit of each session (`nonoState` in `nix/module/sandbox.nix`). The
+agents cannot read or change it. The audit does not tell which process of the agent
+sent the request. Before each start, the sandbox removes the sessions that are older
+than `keepDays` (`nix/module/sandbox.nix`). The open-network mode also
+run in nono and have an audit, but there the proxy refuses no domain.
+
+Some features of Claude Code need more requests: to `api.anthropic.com`, and for
+`telemetry` to Datadog. The proxy refuses them, unless you turn on the feature's setting in `programs.agent-sandbox.claude`
+(`claudeFeatures` in `sandbox-settings.nix` has the requests of each):
+
+- `remoteControl`: Remote Control (`/remote-control`).
+  - The session sends all of the conversation to claude.ai: your prompts, and the
+    files, command output and secrets that the agent read.
+  - A person with your claude.ai login (or a stolen login) can send prompts. The agent
+    then runs commands in the project, and can push data out through the domains of
+    the sandbox.
+  - claude.ai keeps the session after it ends.
+  - If your organization lets only trusted devices use Remote Control, Claude Code
+    enrolls the machine as a trusted device. The sandbox's home keeps the device's
+    token.
+- `artifacts`: claude.ai's MCP server for artifacts (the Artifact tool).
+  - The agent can put any data of the project into a page on claude.ai. A prompt
+    injection (for example, text in a file or a web page) can tell it to do this.
+  - A page is private at first, but you or the agent can share it. Then other people
+    can read the data.
+- `featureFlags`: the feature flags. Without them, Claude Code uses the default value of
+  each flag.
+  - Claude Code sends data about your account and the machine (account, organization,
+    version, platform) to Anthropic.
+  - Anthropic can change how Claude Code works, without an update that you install.
+- `telemetry`: the events and metrics of its use.
+  - The events and metrics go to Anthropic and to Datadog. Datadog is a third party.
+  - The events can have the names of the tools, the models, errors and durations.
+
+Without these settings, Claude Code sends data to Anthropic only in the model's
+requests. Anthropic gets the conversation there anyway. Thus `featureFlags` and
+`telemetry` add less risk than `remoteControl` and `artifacts`.
+
+For these rules, nono decrypts the HTTPS traffic with a certificate authority of its
+own, and sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` to it. Nix
+reads `NIX_SSL_CERT_FILE` first, thus the sandbox does not keep that variable.
+
+Java programs (coursier, scala-cli, Bloop, Metals) do not use the proxy. On Linux, they
+thus reach no network with nono. To download Scala libraries or a JVM there, start the
+agent in its open-network mode. On macOS, they use the proxy (see [macOS](#macos)).
+
+The proxy refuses other domains (HTTP status 403), or first asks you (see
+[Approve a domain](#approve-a-domain)). Thus Claude Code's WebFetch works only for
+the listed sites and for the sites that you allow.
+
+With nono, the agent can use TCP on its own loopback (for example, a server of a
+test). That loopback is not the loopback of your machine.
+
+To give one session all of the network, start the agent in its open-network mode
+(for example, `claude-mode open-network`). The agent is still in the sandbox, and
+still in nono, in the network of your machine. Thus the session has an audit too
+(`agent-denials`). nono's proxy allows all domains there,
+and nono does not limit the other connections (`--sandbox-policy external`). Java
+programs, which do not use the proxy, thus connect directly. `Network` in
+`scala/mains/AgentSandbox.scala` says why nono does not limit the network
+there.
+
+A login in the browser comes back to the agent on `localhost`. With nono's `isolate`,
+your browser cannot reach the agent's loopback network. Thus `agent-open-url` opens
+Claude Code's login with a page that shows a code (`loginCodePages` in
+`sandbox-settings.nix`). Paste that code at Claude Code's "Paste code here" prompt.
+Log in to Codex and agy in their open-network mode.
+
+### Approve a domain
+
+With `programs.agent-sandbox.approvals.enable` (`nix/module/approvals.nix`, on by
+default), a request to a domain that is not listed does not fail at once. nono's
+proxy holds it, and asks agent-approve (`scala/mains/AgentApprove.scala`) outside the
+sandbox through nono's approval webhook. agent-approve shows a dialog with the
+command, the project and the domain:
+
+- **Deny** (the default button): the request fails with HTTP status 403.
+- **Allow once**: only this connection.
+- **Allow for this session**: all connections to this domain and port, until the
+  agent stops.
+
+On macOS, the dialog is a window of osascript. On Linux, it is a notification with
+buttons (notify-send). Without a notification server, it denies. Without an answer
+in `approvals.timeout` seconds, the proxy denies the request.
+
+An allowed domain gets all requests, without request rules (`readOnly`, `allow`).
+Thus the agent can send data to it. A prompt injection can make the agent ask for a
+domain of an attacker. Allow only a domain that you know, and that the work needs. To
+always allow a domain, add it to `programs.agent-sandbox.domains`.
+
+The home mode, the install sandbox and the open-network mode do not ask. agent-approve
+listens on a socket of each session, in a directory that the agent cannot write
+(`Approval` in `scala/mains/AgentSandbox.scala`). On Linux, the agent can connect to
+the socket: then it can show a dialog, but the answer grants nothing.
+
+### Scoped npm packages
+
+npm requests a package with a scope (`@scope/name`) at a path with an encoded `/`:
+`/@anthropic-ai%2fclaude-code`. On a domain with request rules, nono's proxy refuses
+all paths with an encoded `/` or `.` (`path_is_ambiguous` in nono-proxy), because the
+server can read such a path differently than the rules. Then npm cannot install
+Claude Code, Codex, or packages such as `@types/node` in a project (nono's issue
+[#1956](https://github.com/nolabs-ai/nono/issues/1956)).
+
+Thus the sandbox uses nono with a patch (`packages/nono/`). The proxy refuses such a
+path only when a rule for the request's method decides by the path. When all rules
+for the method allow every path (`/**`), the path cannot change the result:
+
+- `GET` and `HEAD` on npm and GitHub: allowed, also with an encoded `/`.
+- `POST` to GitHub's `git-upload-pack` or to npm's audit: refused with an encoded
+  `/`, because these rules name a path.
+- `PUT` (`npm publish`): refused, as before. No rule allows it.
+
+Without the patch, the only other way is no request rules for `registry.npmjs.org`.
+Then an agent could publish a package with a token of its own, thus send the
+project's data to another person.
+
+### Opening the login page
+
+The agent cannot start your browser: the sandbox does not give it the display or
+D-Bus. Thus its `xdg-open` (and `BROWSER`) sends the URL to `agent-open-url`.
+`agent-open-url` runs outside the sandbox, and opens the URL with your `xdg-open`. It opens only a URL of
+one of the agent's login pages (`loginPages` in `sandbox-settings.nix`). For other URLs,
+it does not open them, and the agent gets the reason as an error. When you click the
+login link in an agent, your browser thus opens the full URL. Each login page is a way
+for the agent to send data out, in the URL, to the login of its vendor.
+
+`Opener` in `scala/mains/AgentSandbox.scala` says how the URL gets out of
+the sandbox. If a login link does not open, compare its URL with `loginPages`, add its
+page, then switch to your new settings (for example, `home-manager switch`).
+
+To always allow a domain, add it to `programs.agent-sandbox.domains` (for all agents),
+or to `agentDomains.<agent>` in `sandbox-settings.nix`, then switch. The
+definitions merge: a team's module can add domains, and the requests of one domain
+join. For example:
+
+```nix
+# `coding-agent-sandbox`: this flake, as an input of yours.
+{
+  programs.agent-sandbox.domains."gitlab.example.com" =
+    coding-agent-sandbox.lib.access.readOnly;
+}
+```
+
+### TCP servers
+
+A program that does not use HTTP (a database client, IRC, a game's server) cannot use
+the proxy. For such a server, add `"<host>:<port>"` to `programs.agent-sandbox.tcp`,
+with a comment that says why. Put an IPv6 address in brackets (`"[fd00::5]:5432"`).
+
+The agent connects to `127.0.0.1:<localPort>`, not to the server's name. By default,
+`localPort` is the server's port. It must be 1024 or more, and each server needs its
+own.
+
+```nix
+tcp = {
+  "db.lan:5432" = { };
+  "irc.example.org:6697".localPort = 16697;
+};
+```
+
+`agent-sandbox` forwards each port with socat, as it does for `/ide` (`Forwarding` in
+`scala/mains/AgentSandbox.scala`). socat resolves the name and connects
+outside the sandbox. nono's audit does not show these connections. In the
+open-network mode, the agent connects to the server directly. There is no UDP.
+
+nono comes from the flake's nixpkgs (`packages/nono/`). An update of the flake's
+input updates it.
+
+## /ide
+
+`/ide` connects Claude Code to the VS Code window of its terminal. To find the window,
+Claude Code reads the lock files in `~/.claude/ide`. The VS Code extension writes one
+lock file for each window, with the port of the window's server and its token.
+
+- `~/.claude/ide` is read-only in the sandbox. Claude Code deletes a lock file when the
+  process of its window does not exist. The sandbox has its own processes, so Claude
+  Code would delete all of the lock files.
+- With nono, the agent has its own loopback, so it cannot reach the port of VS Code.
+  `agent-sandbox` thus forwards the port in `CLAUDE_CODE_SSE_PORT` (VS Code's terminal
+  sets it) into the agent's loopback, through a Unix socket (`Forwarding` in
+  `scala/mains/AgentSandbox.scala`). The agent reaches no other port of
+  your machine. In the open-network mode, the agent reaches the port without
+  this.
+
+Thus, with nono, `/ide` works only from a terminal of VS Code.
+
+On that port, the agent can open diffs that you accept, close tabs, and get the
+diagnostics and the text that you select in that window. The extension's tool
+`executeCode` runs Python in a Jupyter kernel outside the sandbox. It works only with
+the Jupyter extension. Do not install it for nothing. Also, it
+runs the code only after you accept it in VS Code.
+
+## The system
+
+The sandbox hides your processes, the network of the host and D-Bus. Thus in
+`claude`, commands such as `systemctl status`, `journalctl -u caddy` and `ps` do not
+work, or show only the sandbox. For work on the system (a service that fails, a full
+disk), run `claude-mode system` (also `codex-mode system`, `agy-mode system`).
+
+In it, the commands of `nix/module/host-commands.nix` run outside the
+sandbox, as you, but without sudo. On Linux, these are `systemctl`, `journalctl`,
+`ps`, `ip`, `ss`, `df`, `findmnt`, `lsblk`, `free` and `uptime`. `systemctl` and
+`journalctl` are the system's own, because they must match the running systemd. Each
+Linux system keeps them in another directory. Thus `agent-host-command` runs the first
+of a list that exists. For macOS, see [macOS](#macos). The agent types them as usual. Each
+command in the sandbox sends its arguments to `agent-host-command`
+(`scala/mains/AgentHostCommand.scala`) outside the sandbox. It runs the
+command only if the command's rule in `host-commands.nix` allows the arguments, and
+sends back the output and the exit status. Exit status 126 means that it refused the
+command, and the output says why.
+
+The rules let the agent see the system, but not change it:
+
+- `systemctl` only with the verbs that show (`status`, `show`, `cat`, `list-units`,
+  ...). Not `start`, `stop`, `restart`, `suspend` or `reboot`: polkit lets you do some
+  of them without a password, and thus the agent could too. On macOS, the same rule
+  applies to `launchctl` (`print`, `list`, ..., but not `kickstart`, `bootout` or
+  `kill`) and to `diskutil` (`list` and `info`, but not `unmount` or `eject`).
+- No option that reads or writes a file (`journalctl --cursor-file`, `ip -batch`), or
+  that connects to another machine (`systemctl --host`).
+- `ps` only with options (with a dash). Its BSD option `e` shows the environment of
+  your processes, which can have tokens. On macOS, `ps` also refuses `-E`, which
+  does the same.
+- On macOS, `log` only with `show`, `stream` and `stats`, and only with options: a
+  word without a dash, and `--archive`, name a log archive file.
+
+A command runs for at most `hostCommandTimeout` (`nix/module/sandbox.nix`), and
+the agent gets at most `outputLimit` bytes of its output. Thus `journalctl -f` stops
+after that time. To change the system, the agent tells you the command, and you run it
+(for example, with `! sudo ...` in Claude Code).
+
+With `programs.agent-sandbox.allowSuspend`, each sandbox (also
+`claude` and the open-network mode) gets `systemctl suspend` in the same way.
+Give the agent work, and tell it to run `systemctl suspend` at the end. It cannot
+ignore a program that stops the suspend (`--ignore-inhibitors`). It gets no other
+verb of `systemctl`, except in the system mode.
+
+The output of a system command is text from outside the project (log lines, the
+names of processes). A prompt injection in it can tell the agent to do things. In
+the system mode, the agent can still do only what it can do in `claude`, and see more.
+
+## Your home
+
+For questions about your home ("what can I clean up in my home?"), run
+`claude-mode home` (also `codex-mode home`, `agy-mode home`) in your home or in a
+directory in it. It is the sandbox of the system mode, with these differences:
+
+- **Your home, read-only, at its path.** The agent has no project. Its `HOME` is
+  `programs.agent-sandbox.home`, at its own path. It writes only there, in its `/tmp`, and in
+  the agent's settings. To delete or move files, the agent tells you the commands, and
+  you run them.
+- **Not the credentials.** The paths in `programs.agent-sandbox.homeHidden` (its
+  default list is in `nix/module/sandbox-settings.nix`) are empty in the sandbox (on macOS, the
+  agent cannot read them): the ssh and GnuPG keys, the keyrings, the logins of the
+  command-line tools and the clouds, the browser profiles, mail and the shell
+  histories. Many of these files are not encrypted. Thus the agent cannot tell their
+  size either. Also nono's audit is empty.
+- **Only the agent's API.** The agent reaches only its own domains that do not send
+  data to other persons (`homeDomains` in `nix/module/default.nix`). Not the
+  domains of all agents (GitHub, npm, the Nix cache), not the claude.ai connectors
+  (`sharingDomains`), not the features of `programs.agent-sandbox.claude`, and not the TCP
+  servers (`tcp`).
+- **No Nix daemon**, as in the mode `sandbox` (see [The Nix daemon](#the-nix-daemon)).
+  `nix build` does not work.
+
+All that the agent reads goes to the API of its vendor. A file of your home that
+another person wrote (a download, a cloned repository) can have a prompt injection.
+The agent can then send what it read only to its API. If you keep a credential at a
+path that is not in `homeHidden`, add the path to `programs.agent-sandbox.homeHidden`.
+
+## The Nix daemon
+
+`nix build` does not build in the process of the `nix` command. It asks the Nix
+daemon, which runs outside the sandbox, as root, with all of the network. Most builds
+have no network, but a fixed-output derivation downloads a URL (each `fetchurl`).
+On macOS, Nix builds without its own sandbox by default, thus each build has the
+network. Thus an agent with the daemon can send the project to any server: it builds
+a derivation that downloads a URL with the data in it. The request does not go
+through nono's proxy, and `agent-denials` does not show it. Nix has no setting that
+stops this.
+
+Thus only a mode with `nix` (`programs.agent-sandbox.modes.<name>.nix`) gets the
+daemon's socket: the mode `nix` and the open-network mode. The open network sends
+data anywhere already. In the other modes, bubblewrap shows the socket's directory
+empty, and on macOS nono's profile does not let the agent connect to it. There,
+`nix build`, `nix develop`, `nix eval` of a flake and `nix flake check` fail. The
+Nix programs in the store still run.
+
+For work on a Nix project, run `claude-mode nix`. Its danger is `high`.
+
+## Your own modes
+
+`programs.agent-sandbox.modes` has the modes, by name (`nix/module/modes.nix`). The
+modes `sandbox` (the agent's command alone), `open-network`, `nix`, `system` and
+`home` are the default. A new name adds a mode: `claude-mode <name>`. Change a mode only after
+a switch of your settings: the evaluation then checks it. A mode is a set of
+capabilities:
+
+- `files`: `project` (the project, read-write) or `home` (your home, read-only, as in
+  [Your home](#your-home)).
+- `network`: `listed` (only the listed domains) or `open` (all of the network).
+- `domains`: more domains for this mode only, as `programs.agent-sandbox.domains`.
+- `system`: the commands that show the system (see [The system](#the-system)).
+- `ssh`: hosts on which the agent runs commands (see below).
+- `nix`: the Nix daemon (see [The Nix daemon](#the-nix-daemon)).
+- `use`: when to use the mode, for `--help`.
+
+`<agent>-mode --help` shows the danger of each mode, from its capabilities
+(`Capabilities` in `scala/mains/AgentMode.scala`): `high` with the open network,
+with ssh or with the Nix daemon, `medium` with your home, else `low`. `--details <mode>` shows the exact
+access. The evaluation refuses a mode that gives too much:
+
+- The mode `sandbox` keeps the project and the listed network, without ssh and
+  without the Nix daemon. `claude` and the VS Code extension start it. For more, make
+  a mode of its own.
+- A mode with `files = "home"` gets no other network: no `open`, no `domains`, no
+  ssh, no Nix daemon. It reads all of your home, thus it sends data only to the agent's API.
+- The name `unsandboxed` is for the mode without the sandbox.
+
+### ssh to some hosts
+
+With `ssh.<name>`, the agent runs `ssh <name> <command>` in the mode. ssh runs outside
+the sandbox, as a command of `host-commands.nix` (`sshCommands`), thus the agent
+cannot read the key:
+
+- ssh uses only its own settings (`-F`, `sshConfig` in `host-commands.nix`): only the
+  `key` of the host, not your ssh agent or your other keys, and not your
+  `~/.ssh/config`. No password, no forwarding, no `ProxyCommand`.
+- The agent cannot give ssh options. ssh reads options also after the host, and an
+  option such as `-o ProxyCommand=...` runs a command on your machine. Thus a `--`
+  comes after the host (`endOfOptions` of the rule), and all of the agent's arguments
+  are the command on the host.
+- The host key must be in your `~/.ssh/known_hosts`. ssh does not ask, and it does
+  not add a key. Connect once with your own ssh first.
+- As the other commands of `host-commands.nix`, the command has no input and no
+  terminal. It runs for at most `hostCommandTimeout` (`nix/module/sandbox.nix`), and
+  the agent gets at most `outputLimit` bytes of its output.
+
+The agent runs any command on the host, as `user`. It can change or delete the data
+there, and send the project to any server that the host reaches. Thus make a key for
+each mode and host, without a passphrase, in a path of `homeHidden` (the evaluation
+refuses a key in another path):
+
+```
+ssh-keygen -t ed25519 -N '' -C agent-sandbox-deploy-web -f ~/.ssh/agent-sandbox/deploy-web
+```
+
+On the host, give the key only what the agent needs. For example, a user of its own,
+and `restrict` in its line of `authorized_keys`, or `command="..."` for only one
+command:
+
+```
+restrict ssh-ed25519 AAAA... agent-sandbox-deploy-web
+```
+
+To stop the access, remove the key's line on the host.
+
+## Without the sandbox
+
+`claude-mode unsandboxed` (also `codex-mode unsandboxed`) runs the agent as you, with all of
+your files, the network, D-Bus, the display and the ssh agent. First, it shows these
+risks. It starts the agent only when you type `CONFIRM` on a terminal
+(`scala/mains/AgentUnsandboxed.scala`). A prompt injection can then make
+the agent do all that you can do. Use it only when no sandboxed command can do the
+work.
+
+The agent has its own install, in `programs.agent-sandbox.unsandboxedPrefix`
+(`nix/module/default.nix`). It installs itself there with npm on the first
+use, and updates itself there. It does not use the install in `programs.agent-sandbox.home`: an
+agent in the sandbox can change that install and its settings (for example, add a
+hook). Then that code would run without the sandbox.
+
+For the same reason, it keeps its settings and its login in your home (`~/.claude`),
+where no sandbox can write. Thus you log in one more time.
+
+But the project's settings are the same in both. An agent in the sandbox can add a
+hook or an MCP server to `.claude/settings.local.json` or `.mcp.json`, and the
+agent without the sandbox would run it. `settings.local.json` is in `.gitignore`,
+thus the diff does not show it. Before the question, the mode thus shows each field
+of the project's settings that is set and that is not on a list of safe fields
+(`agents.<name>.safeProjectSettings` in `nix/module/agents.nix`). A safe field
+cannot run a command, load code, or let the agent do more without a question: for
+example the model, the theme, and the rules of `permissions.deny`. All other fields
+show: the hooks, the MCP servers, `env`, the plugins, the rules that allow, and each
+field that is not on the list. All fields of `.mcp.json` show. Examine them before
+you type `CONFIRM`.
+
+The list holds the safe fields, not the fields with commands, because each release
+of Claude Code can add a field that runs a command (for example `fileSuggestion`).
+A list of the fields with commands would let a new one pass silently. With the list
+of safe fields, a new field shows, also when it is safe. If a safe field shows,
+add it to the list.
+
+To remove the mode, set `programs.agent-sandbox.allowUnsandboxed = false`, and switch.
+agy does not have this mode: its installer always installs into
+`~/.local`, not into a directory of its own. An `agy` in `~/.local/bin` can come
+before the sandbox's `agy` in PATH. Then `agy` alone starts without the sandbox.
+`agy-mode --help` and `agy-mode unsandboxed` tell the reason too.
+
+## What it can still do
+
+- **Change the project.** Examine the changes before you run them outside the sandbox
+  (for example, `./deploy`, `./test` or a build script). An agent can put code into any
+  file of the project. `.git/config` and `.git/hooks` are read-only, because git runs
+  the commands in them without showing them in a diff. jj keeps the settings of a
+  repository outside of it. `.vscode/` is read-only too, also when it does not exist
+  (`projectFixedDirs` in `nix/module/sandbox-settings.nix`): VS Code runs the tasks
+  in it when it opens the folder, and its extensions run the programs in its
+  settings. On Linux, the sandbox makes a `.vscode/` that does not exist, and removes
+  it after the agent stops if it is still empty. To change a file in `.vscode/`, edit
+  it outside the sandbox.
+- **Send data out through some ways.** The request rules of the presets refuse the
+  uploads: no `git push`, no change through GitHub's API, no `npm publish`, also with
+  a token of the agent's own. These ways stay:
+  - A domain that you add with `any`, or with an upload request.
+  - A TCP server in `tcp`. It gets all that the agent sends to it.
+  - The Nix daemon, in a mode with `nix`. It builds outside the sandbox, and a build
+    can get any URL (see [The Nix daemon](#the-nix-daemon)).
+  - A domain that you allow in a dialog (see [Approve a domain](#approve-a-domain)).
+  - The open-network mode. There, the agent can send data anywhere.
+
+  Do not keep a plaintext secret in a project.
+- **Make commits.** It cannot push, because it has no credentials. You push.
+- **Change the rest of its home.** The agents' home is the same for all projects.
+  Thus a prompt injection in one project can leave a change there that has an effect in
+  the later sessions of all projects. The [fixed files](#fixed-files) stop this for the
+  settings and the instructions. For some of the others, the sandbox shows the
+  [changes since the last start](#changes-since-the-last-start) (marked *shown*). It
+  does not stop:
+  - The MCP servers in `~/.claude.json` (*shown*). Claude Code starts their commands in
+    each session. Claude Code writes this file all the time, thus it cannot be
+    read-only.
+  - The skills, the subagents, the commands and the output styles (`~/.claude/skills`,
+    `~/.claude/agents`, `~/.codex/skills`, *shown*), and the plugins' marketplaces
+    (*shown*). A plugin starts only when the settings turn it on, and they are fixed.
+  - Codex's `~/.codex/config.toml` (its MCP servers and its `notify` command, *shown*).
+    Codex writes into it when you trust a project.
+  - The other files of agy's install, in `~/.gemini/antigravity-cli/`. The
+    [installs](#installs-and-updates) in `~/.local` are read-only.
+
+  - Codex's sessions and memories, agy's conversations, and Claude Code's
+    `history.jsonl` (your prompts of all projects). On macOS, also the copies of the
+    files that Claude Code changed, its lists, plans and pasted text (see
+    [The state of each project](#the-state-of-each-project)). Each project of a
+    session can read these.
+
+  Examine these files outside the sandbox when an agent read data that you do not
+  trust.
+
+### Changes since the last start
+
+Before an agent starts, the sandbox compares the files of `agents.<name>.watched`
+(`nix/module/agents.nix`) with their state at its last start
+(`~/.local/state/agent-sandbox/watched/`, outside the agents' home): the MCP servers
+in `~/.claude.json`, the skills, subagents, commands and output styles, the
+marketplaces of the plugins, Codex's `config.toml`, and agy's settings (its title
+command and its permissions), MCP servers, hooks, skills, workflows and plugins. It compares the values of
+the JSON files, and the SHA-256 of each other file. If something changed, it shows
+each line that went away (`-`) and came (`+`), and asks whether to start the agent.
+For a directory in `watched.summarized`, it shows the directory's message once (`~`),
+and then a short line for each file: `changed`, `new` or `removed`, and its path in the
+directory, without the hashes. Claude Code downloads the skills of the user's
+claude.ai organization into `~/.claude/skills/synced`, thus that directory changes
+without an agent. But each session reads these skills as instructions, and an agent
+can change them too. Thus the sandbox still shows each file and asks.
+A change that you did not make came from an agent in the sandbox, maybe from a prompt
+injection in another project.
+
+If you type `n`, the agent does not start, and the next start asks again. Examine the
+files outside the sandbox first. In an editor (no terminal), the sandbox shows a
+warning, and the agent starts. The next start on a terminal asks.
+
+A change that the agent makes in a session shows at the next start, in any project.
+Changes that you make yourself (for example, a new skill) show too, once.
+
+#### Review the changes
+
+If you type `d`, the sandbox runs `programs.agent-sandbox.reviewCommand` (jjui by
+default), and then asks again. The command shows the content of the changes, not only
+the names of the files. It runs outside the sandbox, in a jj repository of the states
+that you accepted (`~/.local/state/agent-sandbox/watched/<agent>/`):
+
+- `home/` has a copy of the watched files and directories, and `values.txt` the
+  watched values of the JSON files. The repository has only these values, not all of
+  the JSON file: `~/.claude.json` also has data of your account.
+- `@-` is the state at the last start that you accepted, and `@` the state now. Each
+  `y` commits `@`, thus the repository keeps the history of all accepted states.
+- The first start with the review takes the state as its base, without a question.
+  If the state changed before that start, the review shows each file as new.
+
+The review does not trust the files of the agent:
+
+- jj and the command get a fixed configuration of jj (`JJ_CONFIG`), not yours. Thus
+  your `fix` tools and aliases do not run on these files.
+- jj takes also the files that a `.gitignore` of the agent would hide. If jj does not
+  take a file, the sandbox gives a warning. The list of the changes shows all files,
+  because it comes from the SHA-256 of each file, not from jj.
+- If the review fails, the sandbox gives a warning, and asks without `d`.
+
+### The state of each project
+
+On Linux, each project has its own copy of the directories in
+`agents.<name>.projectState` (`nix/module/agents.nix`): Claude Code's transcripts
+and memory (`~/.claude/projects`), the copies of the files that it changed, its
+lists, plans, shell state, pasted text and logs. The copies are in
+`~/.local/share/agent-sandbox/projects/<the project>/` (`projectStore`), outside
+the agents' home. bubblewrap mounts the project's copy over each directory. Thus a
+session cannot read the transcripts of another project, nor change its memory. Other
+projects' memory goes into the context of their sessions, thus a change there would
+take a prompt injection from one project into another.
+
+The project is the root of the jj or git repository. At the first start in a
+project, its transcripts and memory move from the shared `~/.claude/projects` into its
+copy. The other directories start empty: their files have no project in their names.
+The old files stay in the agents' home, hidden from the sessions in a project.
+
+These stay shared:
+
+- `~/.claude/history.jsonl`, the prompts of all projects. Claude Code checks that it is
+  a plain file that nothing replaced, thus a copy for each project mounted over it
+  would not work.
+- Codex's sessions and memories. Codex keeps an index of them in its SQLite
+  databases, which would not agree with a copy for each project.
+- On macOS, the directories other than `~/.claude/projects` (see below).
+
+#### On macOS
+
+Seatbelt cannot show a directory at the path of another, thus there is no copy for
+each project. All projects use the same directories in the agents' home. But in
+`~/.claude/projects`, each entry has the path of its project as its name. Thus before
+each start, the sandbox writes nono's profile with a Seatbelt rule for the project
+(`ownProjectRules` in `scala/mains/AgentSandbox.scala`). The rule refuses the entries
+of the other projects: the session cannot read them, change them or make them. It
+reads and changes only the entry of its own project. It still sees the names of the
+entries, thus the paths of the other projects. Each project has its own profile, in
+a directory of nono's `profiles` (`profileInHome`).
+
+The other directories of `projectState` stay shared: the names of their files have no
+project. A session can read the copies of the files that other projects changed,
+their lists, plans and pasted text. A Claude Code feature that reads the transcripts
+of all projects (for example, `/resume` for all projects) sees only the project's own.
+
+If the path of the project is too long for the name of its entry, the sandbox shows a
+warning, and that session reads all entries.
+
+### Fixed files
+
+The agent cannot change the files in `agents.<name>.fixedFiles`
+(`nix/module/agents.nix`), in the agents' home: the settings of Claude Code (with its
+hooks, its status line and `apiKeyHelper`, which are commands), and the instructions
+of all projects (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`). Before the start, the sandbox
+makes each file that does not exist. Thus the agent cannot make it either. On Linux,
+bubblewrap shows them read-only. On macOS, nono's profile refuses changes to them. The
+agent also cannot rename the directories that have them (for example, `~/.claude`).
+
+To change one, edit it outside the sandbox, in `programs.agent-sandbox.home`. In
+the agent, a change to its settings (for example, with `/config`) fails.
+
+The sandbox does not start when a fixed file is a link (a symbolic link, or a file
+with two names). Through the other name, the agent could change it. Replace the
+link with a copy of its text.
+
+## Using it
+
+Run `claude`, `codex` or `agy` in a project, as before. The first time, the sandbox
+installs each one into the sandbox's home (see [Installs and updates](#installs-and-updates)).
+While the sandbox starts, dim lines on the terminal say what it does (only on a
+terminal, not in an editor).
+
+Your home has the settings, logins, history and memory of the agents. To keep them,
+stop all sessions of the agent. Then run its `-move-settings` command (for example,
+`claude-move-settings`). It moves them into `programs.agent-sandbox.home`, and no copy stays in
+your home. `--dry-run` shows what it would move. If something is in both homes, it
+moves nothing. `--replace` then replaces the copy in the sandbox's home with yours.
+Settings that point to files in your home do not work in the sandbox.
+
+Without the settings of your home, the agent asks you to log in again (see
+[The network](#the-network) for how).
+
+To install a program for the agents (for example, `metals-mcp` for a Scala project), install
+it in the sandbox's home. `npm install --global` does not work in the sandbox: its
+directories are the [installs](#installs-and-updates), which are read-only. Java programs reach the network only with the open network
+(see [The network](#the-network)), thus in a terminal, run `agent-shell-mode open-network`
+and in its shell, run `cs install metals-mcp`. A `! cs install metals-mcp` in Claude
+Code fails: it runs in the agent's sandbox. Then restart the agent.
+
+To start again from an empty home, stop all agents and delete `programs.agent-sandbox.home`.
+
+### Installs and updates
+
+All sessions of all projects run the agents' programs from their installs in the
+agents' home (`installs` in `nix/module/sandbox-settings.nix`: npm's
+`~/.local/lib/node_modules` and `~/.local/bin`). If an agent could change them, a
+prompt injection in one project could change the agent of all later sessions. Thus
+the installs are read-only in all sessions, also in `agent-shell`.
+
+Only the install sandbox (`<agent>-install`, `Access.Update` in
+`scala/mains/AgentSandbox.scala`) writes them. It has no project and none of your
+files, and it reaches only npm's registry and the agent's own domains. Before the
+agent starts, the sandbox:
+
+1. Installs the agent in the install sandbox, if it is not installed.
+2. Else, at the first start of the day on a terminal, asks the install sandbox for the
+   installed and the latest version (`npm view` for Claude Code and Codex, Google's
+   release manifest for agy). If they are not the same, it asks you whether to update
+   the agent. If you type `y`, it updates the agent in the install sandbox, then
+   starts it.
+
+After a no, it asks again the next day. In an editor (no terminal), it does not ask.
+The next start on a terminal asks. The time of the last look is in
+`~/.local/state/agent-sandbox/update-checked/`, outside the agents' home.
+
+The agents' own updates are off in the sandbox (`DISABLE_AUTOUPDATER` for Claude Code,
+`check_for_update_on_startup` for Codex, `nix/module/agents.nix`). They would fail.
+The `unsandboxed` mode keeps them, because its install is not in the agents' home.
+
+agy's own update in the background fails in the sandbox, because `~/.local/bin` is
+read-only. Google's manifest has only the latest release, thus an update of agy always
+installs the latest (`nix/lib/agy-install.sh`).
+
+An update from the vendor's npm package still comes in as before: the install
+sandbox runs the package's install scripts.
+
+## macOS
+
+macOS does not have bubblewrap. There, `agent-sandbox` runs the agent in nono alone,
+and nono uses Seatbelt, the sandbox of macOS (`Backend.Seatbelt` in
+`scala/mains/AgentSandbox.scala`). nono's base profile refuses all access
+that a rule does not give. The profile of the agents is `darwinProfile` in
+`nix/module/network.nix`. The network rules (the domains, the requests,
+`agent-denials`) are the same as on Linux.
+
+The differences from Linux:
+
+- **The home.** Seatbelt cannot show a directory at another path. Thus the agent's
+  `HOME` is `programs.agent-sandbox.home`, at its own path. The paths of your home that the agent
+  reads (`readOnly`) are links in that home, to your files.
+  A Java program finds its home in the user database, not in `HOME`. Thus the JVM
+  programs get the agent's home in `JDK_JAVA_OPTIONS` (nono removes
+  `JAVA_TOOL_OPTIONS`), and scala-cli (a GraalVM native program) gets its directories
+  in `SCALA_CLI_*` and `COURSIER_*` (`nix/module/sandbox-settings.nix`).
+- **The project's `.git`.** Seatbelt rules (`seatbeltRules` in `network.nix`) keep
+  `.git/config` and `.git/hooks` read-only in every directory. The agent also cannot
+  rename or delete a `.git` directory.
+- **The temporary files.** The agent cannot write to `/tmp` or to your `TMPDIR`, and it
+  cannot read the files in them (`seatbeltRules` in `network.nix`). Its `TMPDIR` is in
+  its home. A program that writes to `/tmp` directly fails. Claude Code gets
+  `CLAUDE_CODE_TMPDIR` for this (`nix/module/sandbox-settings.nix`). zsh writes its
+  here-documents (`<<EOF`) to `/tmp`, thus they fail.
+- **The processes.** The agent has no process namespace of its own. Seatbelt lets it
+  signal and inspect only the processes of its sandbox. It cannot list the processes
+  or read their command lines (`seatbeltRules`), thus `ps` and `pgrep` do not work.
+  From a PID, it can get the name of that process. What it starts in the background
+  does not stop when the agent stops.
+- **Other programs.** The agent cannot use LaunchServices (`open -a`), the clipboard or
+  Apple events (`osascript`). Thus it cannot start a program outside the sandbox through
+  them. Its `open` (and `xdg-open`) sends a URL to `agent-open-url`, as on Linux.
+  `agent-open-url` opens it with your `open`.
+- **The network.** There is no network namespace. Seatbelt lets the agent connect only
+  to nono's proxy and to the forwarded ports (`--open-port`). Thus a test server on
+  `127.0.0.1` does not work. For each server in `tcp`, socat listens on your
+  `127.0.0.1:<localPort>`, outside the sandbox. Your other programs can connect to it
+  too. The open-network mode has the same Seatbelt rule.
+- **Java.** Java programs do not use `HTTPS_PROXY`, and Seatbelt refuses their
+  connection to the proxy at `127.0.0.1` (they use an IPv6 socket for it). Thus
+  agent-sandbox gives nono's proxy a free port, and socat outside the sandbox forwards
+  that port from `::1` to `127.0.0.1`. In the sandbox, before the agent,
+  `nix/module/java-network.sh` gives the Java programs the proxy at `::1`, its user
+  and password, and a truststore with nono's certificate authority. Thus coursier,
+  scala-cli and Metals download through the proxy, in all modes, with the same domains
+  as the other programs. scala-cli writes the script that starts Bloop into your
+  temporary directory of macOS, not into `TMPDIR`. A Seatbelt rule (`seatbeltRules` in
+  `network.nix`) lets the agent use only files with that script's name there.
+- **The system.** The system mode runs the commands of macOS (`darwin` in
+  `nix/module/host-commands.nix`): `launchctl`, `log`, `ps`, `lsof`,
+  `netstat`, `ifconfig`, `df`, `diskutil`, `vm_stat`, `uptime`, `sw_vers`. There is no
+  `programs.agent-sandbox.allowSuspend`, because macOS has no `systemctl suspend`.
+
+macOS has many system services, and nono's documents do not say what each Seatbelt
+rule gives. Before you trust the sandbox on a Mac, do the checks in
+[verify-macos.md](verify-macos.md).
+
+## Profiles
+
+Use `programs.agent-sandbox.profiles` (`nix/module/profiles.nix`) to run one agent with
+more than one login (for example, a personal account and a work account):
+
+```nix
+programs.agent-sandbox.profiles.claude = {
+  personal.default = true;
+  work = { };
+};
+```
+
+Each profile gets its own commands (`claude-personal`, `claude-personal-mode`,
+`claude-personal-move-settings`, and the same for `work`) and its own directories:
+
+- **Its own sandbox home** under `programs.agent-sandbox.profilesDir`
+  (`<agent>-<profile>/home`). One profile cannot read the login, settings or history of
+  another profile.
+- **Its own project state** on Linux (`<agent>-<profile>/projects`). Transcripts and
+  memory stay separate between profiles.
+- **Its own watched state and update stamp** in `programs.agent-sandbox.stateDir`.
+- **Its own config directory outside the sandbox** in `unsandboxed` mode:
+  `CLAUDE_CONFIG_DIR` (`~/.claude-<profile>`) for Claude Code, and `CODEX_HOME`
+  (`~/.codex-<profile>`) for Codex (`unsandboxedConfigEnv` in `nix/module/agents.nix`).
+  The `home` mode hides each profile's credentials file in your home.
+
+Set `default = true` on one profile per agent. The plain commands (`claude`,
+`claude-mode`, `claude-move-settings`) and `claudeVscodeWrapper` use that profile.
+
+## Changing what the sandbox shows
+
+Change the settings `programs.agent-sandbox.*`:
+
+- `domains`, `tcp` and `presets` for the network of all agents.
+- `readOnly` for the paths of your home that all agents read, `homeHidden` for the
+  paths that the home mode hides.
+- `agents.<name>.fixedFiles` for the files of an agent's home that the agent cannot
+  change (see [Fixed files](#fixed-files)). A definition adds to the files of
+  `nix/module/agents.nix`.
+- `enabledAgents` for the agents that get their commands (`claude`, `codex`,
+  `agy`). It has no default, thus an agent that a later release adds stays off.
+- `profiles` for multiple login profiles of an agent (see [Profiles](#profiles)).
+
+A definition of `readOnly` or `homeHidden` adds to the default list
+(`nix/module/sandbox-settings.nix`). `lib.mkForce` replaces it. For the paths
+and domains of one agent, change `nix/module/agents.nix`. Then switch. Give the agent only what it really needs. Write a path of your home as `~/<path>`
+(`nix/module/home-paths.nix`). The settings do not have your home: the
+commands put it in place of `~` when they start. Thus the same settings work for each
+user. Do not give the agent a path that a program outside the sandbox
+runs code from (for example, `~/.local/bin`, `~/.bashrc` or a shared build cache).
+Through such a path, the agent could run code outside the sandbox.

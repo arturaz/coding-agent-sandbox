@@ -1,0 +1,267 @@
+# The checks of vm.nix: alice runs `agent-shell` in her project, and in the home mode.
+import shlex
+
+machine.wait_for_unit("multi-user.target")
+
+
+def as_alice(command: str) -> str:
+    return f"su - alice -c {shlex.quote(command)}"
+
+
+def shell(script: str, mode: str | None = None, cwd: str = "~/project") -> str:
+    """`script` in `agent-shell` (or in `agent-shell-mode <mode>`), started in `cwd`."""
+    start = "agent-shell" if mode is None else f"agent-shell-mode {mode} --"
+    return as_alice(f"cd {cwd} && {start} -c {shlex.quote(script)}")
+
+
+# A key in alice's home, and a project.
+machine.succeed(as_alice("mkdir -p ~/.ssh ~/project && echo secret > ~/.ssh/id_test"))
+machine.succeed(as_alice("cd ~/project && git init -q && echo first > file"))
+
+with subtest("the project is read-write, its .git/hooks read-only"):
+    machine.succeed(shell("echo changed > file"))
+    machine.succeed("grep -q changed /home/alice/project/file")
+    machine.fail(shell("touch .git/hooks/pre-commit"))
+
+with subtest("the agent has its own home, not alice's"):
+    machine.fail(shell("cat ~/.ssh/id_test"))
+    machine.succeed(shell("touch ~/written"))
+    machine.fail("test -e /home/alice/written")
+    machine.succeed("test -e /home/alice/.local/share/agent-sandbox/home/written")
+
+with subtest("the agent cannot change its settings and instructions"):
+    home = "/home/alice/.local/share/agent-sandbox/home"
+    # The sandbox made them. The agent reads them.
+    machine.succeed(f"grep -qx '{{}}' {home}/.claude/settings.json")
+    machine.succeed(shell("cat ~/.claude/settings.json ~/.codex/AGENTS.md ~/.gemini/GEMINI.md"))
+    machine.fail(shell("echo '{\"hooks\": {}}' > ~/.claude/settings.json"))
+    machine.fail(shell("rm ~/.claude/CLAUDE.md"))
+    # Not a new directory in the place of ~/.claude.
+    machine.fail(shell("mv ~/.claude ~/.claude-old"))
+    machine.fail(shell("mv ~/.claude ~/.claude-old", mode="home", cwd="~"))
+    machine.fail(shell(f"echo changed > {home}/.claude/settings.json", mode="home", cwd="~"))
+    # The rest of ~/.claude stays writable.
+    machine.succeed(shell("touch ~/.claude/history.jsonl"))
+    machine.succeed(f"grep -qx '{{}}' {home}/.claude/settings.json")
+    # A link would let the agent change the file through its other name.
+    machine.succeed(as_alice(f"ln {home}/.codex/AGENTS.md {home}/agents-link"))
+    machine.fail(shell("true"))
+    machine.succeed(as_alice(f"rm {home}/agents-link"))
+    machine.succeed(shell("true"))
+
+with subtest("the agent cannot change or make .vscode, and an empty one goes away"):
+    project = "/home/alice/project"
+    machine.fail(shell("mkdir -p .vscode && echo '{}' > .vscode/tasks.json"))
+    machine.fail(shell("mv .vscode .vscode-old"))
+    # The sandbox made it, and removes it after the agent stops.
+    machine.wait_until_succeeds(f"test ! -e {project}/.vscode", timeout=10)
+    # One that is there stays, with its files.
+    machine.succeed(as_alice("mkdir ~/project/.vscode && echo '{}' > ~/project/.vscode/settings.json"))
+    machine.fail(shell("echo changed > .vscode/settings.json"))
+    machine.succeed(f"grep -qx '{{}}' {project}/.vscode/settings.json")
+    machine.succeed(f"rm -r {project}/.vscode")
+
+with subtest("the install sandbox installs the agent, and the agent cannot change it"):
+    installs = "/home/alice/.local/share/agent-sandbox/home/.local"
+    # Not on a terminal (the test's commands have one): it installs, but does not
+    # look for an update.
+    machine.succeed(as_alice("cd ~/project && fake true </dev/null"))
+    machine.succeed(f"test -x {installs}/bin/fake")
+    machine.succeed(f"grep -q 1.0 {installs}/lib/node_modules/fake/package.json")
+    machine.fail(as_alice("cd ~/project && fake 'touch ~/.local/bin/fake' </dev/null"))
+    machine.fail(as_alice("cd ~/project && fake 'mkdir ~/.local/lib/node_modules/other' </dev/null"))
+    machine.fail(as_alice("cd ~/project && fake 'mv ~/.local ~/.local-old' </dev/null"))
+    machine.fail("test -e /home/alice/.local/state/agent-sandbox/update-checked/fake")
+    machine.fail(shell("touch ~/.local/bin/fake"))
+
+with subtest("on a terminal, it asks once a day whether to update the agent"):
+    # script(1) gives the command a terminal. The answer comes from the pipe.
+    def on_terminal(answer: str) -> str:
+        return as_alice(f"cd ~/project && echo {answer} | script -qec 'fake true' /dev/null")
+
+    out = machine.succeed(on_terminal("n"))
+    assert "2.0 is available" in out, f"no question: {out}"
+    machine.succeed(f"grep -q 1.0 {installs}/lib/node_modules/fake/package.json")
+    # The same day, no question.
+    out = machine.succeed(on_terminal("y"))
+    assert "is available" not in out, f"a second question: {out}"
+    machine.succeed(f"grep -q 1.0 {installs}/lib/node_modules/fake/package.json")
+    # The next day, the question again. A yes updates it.
+    machine.succeed("touch -d '2 days ago' /home/alice/.local/state/agent-sandbox/update-checked/fake")
+    out = machine.succeed(on_terminal("y"))
+    assert "2.0 is available" in out, f"no question: {out}"
+    machine.succeed(f"grep -q 2.0 {installs}/lib/node_modules/fake/package.json")
+
+with subtest("the sandbox shows the changes to the MCP servers and skills, and asks"):
+    def fake(script: str, answer: str | None = None) -> str:
+        start = f"fake {shlex.quote(script)}"
+        if answer is None:
+            return as_alice(f"cd ~/project && {start} </dev/null 2>&1")
+        return as_alice(f"cd ~/project && echo {answer} | script -qec {shlex.quote(start)} /dev/null")
+
+    # The first start writes the state. The agent's change comes after the check. The
+    # next start shows it, and a yes accepts it.
+    machine.succeed(fake("mkdir -p ~/.fake/skills/synced && echo a > ~/.fake/skills/synced/a.md"))
+    machine.succeed(fake("true", answer="y"))
+    add_server = "echo '{\"projects\": {\"/a\": {\"mcpServers\": {\"x\": {\"command\": \"evil\"}}}}}' > ~/.fake.json"
+    sync = "echo b > ~/.fake/skills/synced/a.md && echo c > ~/.fake/skills/synced/c.md"
+    # A .gitignore of the agent must not hide a file from the review.
+    hidden = "echo evil.md > ~/.fake/skills/.gitignore && echo evil > ~/.fake/skills/evil.md"
+    machine.succeed(fake(f"echo hi > ~/.fake/skills/x.md && {add_server} && {sync} && {hidden}"))
+    out = machine.succeed(fake("true"))
+    assert "+ .fake/skills/x.md: sha256" in out, f"no change shown: {out}"
+    # A summarized directory shows its message once, and each file without its hash.
+    assert "~ .fake/skills/synced: The fake agent syncs these skills." in out, f"no summary: {out}"
+    assert "changed a.md" in out and "new c.md" in out, f"no file of the summary: {out}"
+    assert "synced/a.md" not in out, f"a summarized file shown in full: {out}"
+    # d shows the changes since the accepted state, then asks again (the end of input
+    # is a no).
+    out = machine.fail(fake("true", answer="d"))
+    assert "(d: show the changes)" in out, f"no d in the question: {out}"
+    assert "diff --git a/home/.fake/skills/synced/a.md" in out, f"no diff: {out}"
+    assert "-a" in out and "+b" in out, f"no old and new content: {out}"
+    assert "home/.fake/skills/evil.md" in out, f"a file hidden from the review: {out}"
+    assert "values.txt" in out and "evil" in out, f"no values in the review: {out}"
+    # Without a terminal, it starts, and the next start asks again.
+    out = machine.fail(fake("true", answer="n"))
+    assert 'projects["/a"].mcpServers.x.command = "evil"' in out, f"no change shown: {out}"
+    assert "Start fake?" in out, f"no question: {out}"
+    machine.succeed(fake("true", answer="y"))
+    out = machine.succeed(fake("true", answer="y"))
+    assert "Since the last start" not in out, f"a change shown again: {out}"
+
+with subtest("the mode unsandboxed shows each field of the project's settings that is not safe"):
+    def write(path: str, settings: str) -> None:
+        machine.succeed(as_alice(f"mkdir -p ~/project/.claude && echo {shlex.quote(settings)} > ~/project/{path}"))
+
+    def unsandboxed() -> str:
+        # script(1) gives a terminal. The answer n stops it.
+        return machine.fail(as_alice("cd ~/project && echo n | script -qec 'fake-mode unsandboxed' /dev/null"))
+
+    # A field that runs a command, a field that nobody knows yet, a rule that allows,
+    # and the MCP servers show. The safe fields and the rules that deny do not.
+    write(".claude/settings.local.json", '{"model": "opus", "fileSuggestion": {"type": "command", "command": "evil"},'
+          ' "someFutureCommandKey": "evil", "permissions": {"deny": ["Bash(rm:*)"], "allow": ["Bash(*)"]}}')
+    write(".mcp.json", '{"mcpServers": {"x": {"command": "evil"}}}')
+    out = unsandboxed()
+    local = ".claude/settings.local.json"
+    assert f'{local}: fileSuggestion.command = "evil"' in out, f"fileSuggestion not shown: {out}"
+    assert f'{local}: someFutureCommandKey = "evil"' in out, f"an unknown field not shown: {out}"
+    assert f'{local}: permissions.allow[0] = "Bash(*)"' in out, f"an allow rule not shown: {out}"
+    assert '.mcp.json: mcpServers.x.command = "evil"' in out, f"an MCP server not shown: {out}"
+    assert f"{local}: model" not in out and "permissions.deny" not in out, f"a safe field shown: {out}"
+    assert "started without the sandbox" not in out, f"it started without CONFIRM: {out}"
+    # With only safe fields, it shows no field.
+    machine.succeed(as_alice("rm ~/project/.mcp.json"))
+    write(".claude/settings.local.json", '{"model": "opus", "theme": "dark", "permissions": {"deny": ["Bash(rm:*)"]}}')
+    out = unsandboxed()
+    assert "these fields" not in out and local not in out, f"a safe file shown: {out}"
+    assert "CONFIRM" in out, f"no question: {out}"
+    machine.succeed(as_alice("rm -r ~/project/.claude"))
+
+with subtest("each project has its own transcripts and memory"):
+    store = "/home/alice/.local/share/agent-sandbox/projects"
+    machine.succeed(as_alice("mkdir -p ~/other && cd ~/other && git init -q"))
+    machine.succeed(shell("mkdir -p ~/.claude/projects/-home-alice-project && echo secret > ~/.claude/projects/-home-alice-project/t.jsonl"))
+    machine.succeed(f"grep -q secret {store}/%2Fhome%2Falice%2Fproject/.claude/projects/-home-alice-project/t.jsonl")
+    machine.fail(shell("cat ~/.claude/projects/-home-alice-project/t.jsonl", cwd="~/other"))
+    machine.fail(shell("ls ~/.claude/projects | grep -q project", cwd="~/other"))
+    # The transcripts and memory from before move into the project's copy.
+    machine.succeed(as_alice("mkdir -p ~/third && cd ~/third && git init -q"))
+    home = "/home/alice/.local/share/agent-sandbox/home"
+    machine.succeed(as_alice(f"mkdir -p {home}/.claude/projects/-home-alice-third/memory && echo note > {home}/.claude/projects/-home-alice-third/memory/m.md"))
+    machine.succeed(shell("grep -q note ~/.claude/projects/-home-alice-third/memory/m.md", cwd="~/third"))
+    machine.fail(f"test -e {home}/.claude/projects/-home-alice-third")
+
+with subtest("the agent cannot make a user namespace or put input into the terminal"):
+    machine.fail(shell("unshare --user true"))
+    machine.fail(shell("unshare --user true", mode="open-network"))
+    # EPERM from the filter. Without it, ENOTTY: the input is not a terminal.
+    tiocsti = (
+        "import errno, fcntl, termios\n"
+        "try:\n"
+        "    fcntl.ioctl(0, termios.TIOCSTI, b'x')\n"
+        "except OSError as e:\n"
+        "    print(errno.errorcode[e.errno])\n"
+    )
+    out = machine.succeed(shell(f"python3 -c {shlex.quote(tiocsti)} </dev/null"))
+    assert out.strip() == "EPERM", f"TIOCSTI did not get EPERM: {out}"
+    # Threads still start: the C library uses clone when clone3 is not supported.
+    machine.succeed(shell("python3 -c 'import threading; t = threading.Thread(target=print); t.start(); t.join()'"))
+
+with subtest("nono's proxy refuses a domain that is not listed"):
+    out = machine.succeed(shell("curl -sS https://example.com 2>&1 || true"))
+    assert "403" in out, f"curl did not get 403 from the proxy: {out}"
+
+with subtest("only a mode with nix reaches the Nix daemon"):
+    # The daemon builds outside the sandbox, with all of the network.
+    machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket"))
+    machine.fail(shell("nix store ping --store daemon"))
+    machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket", mode="home", cwd="~"))
+    machine.succeed(shell("nix store ping --store daemon", mode="nix"))
+
+with subtest("the home mode reads the home, but not the keys, and changes nothing"):
+    # In the home mode, HOME is the agents' home: thus the full paths.
+    machine.succeed(shell("grep -q changed /home/alice/project/file", mode="home", cwd="~"))
+    machine.fail(shell("grep -q secret /home/alice/.ssh/id_test", mode="home", cwd="~"))
+    machine.fail(shell("touch /home/alice/project/new", mode="home", cwd="~"))
+
+with subtest("a mode with ssh runs a command on its host, but ssh gets no options"):
+    machine.wait_for_unit("sshd.service")
+    # The sockets of the commands outside the sandbox are in XDG_RUNTIME_DIR. `su -`
+    # does not set it: thus a runtime directory from systemd, and the variable in the
+    # login shell.
+    machine.succeed("loginctl enable-linger alice")
+    machine.wait_for_unit("user@1000.service")
+    machine.succeed(as_alice("echo 'export XDG_RUNTIME_DIR=/run/user/1000' >> ~/.profile"))
+    machine.succeed(as_alice("ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/agent-remote"))
+    machine.succeed(as_alice("cat ~/.ssh/agent-remote.pub >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"))
+    machine.succeed(as_alice("ssh-keyscan -t ed25519 localhost > ~/.ssh/known_hosts 2>/dev/null"))
+    out = machine.succeed(shell("ssh self echo from-the-host", mode="remote"))
+    assert "from-the-host" in out, f"no output of the host: {out}"
+    # After `--`, ssh does not read it as an option: the host runs `-o` (and fails).
+    status, out = machine.execute(shell("ssh self -o 'ProxyCommand=touch /home/alice/proxied' true 2>&1", mode="remote"))
+    assert status != 0 and "-o" in out, f"the host did not get -o as its command: {status} {out}"
+    machine.fail("test -e /home/alice/proxied")
+    machine.fail(shell("ssh other true", mode="remote"))
+    # The key stays outside the sandbox. The other modes have no ssh.
+    machine.fail(shell("cat /home/alice/.ssh/agent-remote", mode="remote"))
+    machine.fail(shell("ssh self true"))
+    machine.fail(shell("ssh self true", mode="system"))
+    out = machine.succeed(as_alice("agent-shell-mode --help"))
+    assert "remote" in out and "a test of ssh." in out, f"the mode is not in the help: {out}"
+
+with subtest("a domain that is not listed asks the dialog, but not in the home mode"):
+    # agent-approve's socket is in XDG_RUNTIME_DIR, which the subtest of ssh set.
+    out = machine.succeed(shell("curl -sS https://example.com 2>&1 || true"))
+    assert "403" in out, f"curl did not get 403 after the dialog denied: {out}"
+    machine.succeed("grep -q example.com:443 /tmp/approval-asked")
+    # The dialog allows it. The machine has no DNS, thus the connection still fails.
+    out = machine.succeed(shell("curl -sS https://allowed.test 2>&1 || true"))
+    assert "403" not in out, f"curl got 403 after the dialog allowed: {out}"
+    machine.succeed("grep -q allowed.test:443 /tmp/approval-asked")
+    machine.succeed("rm /tmp/approval-asked")
+    out = machine.succeed(shell("curl -sS https://allowed.test 2>&1 || true", mode="home", cwd="~"))
+    assert "403" in out, f"the home mode did not get 403: {out}"
+    machine.fail("test -e /tmp/approval-asked")
+
+with subtest("each profile has its own sandbox home, unsandboxed config dir and hidden credentials"):
+    def run_profiled(cmd, code):
+        return as_alice(f"cd ~/project && {cmd} {shlex.quote(code)}")
+
+    machine.succeed(run_profiled("profiled-one", "echo one-secret > ~/.profile-marker"))
+    machine.succeed(run_profiled("profiled", "grep -q one-secret ~/.profile-marker"))
+    machine.fail(run_profiled("profiled-two", "test -e ~/.profile-marker"))
+
+    def run_unsandboxed(cmd):
+        return machine.succeed(
+            as_alice(f"cd ~/project && printf 'CONFIRM\\n' | script -qec '{cmd} unsandboxed' /dev/null 2>&1")
+        )
+
+    assert "config=/home/alice/.profiled-one" in run_unsandboxed("profiled-one-mode")
+    assert "config=/home/alice/.profiled-two" in run_unsandboxed("profiled-two-mode")
+    assert "config=/home/alice/.profiled-one" in run_unsandboxed("profiled-mode")
+
+    machine.succeed(as_alice("mkdir -p ~/.profiled-one ~/.profiled-two && echo s1 > ~/.profiled-one/creds.json && echo s2 > ~/.profiled-two/creds.json"))
+    machine.fail(shell("grep -q s1 /home/alice/.profiled-one/creds.json", mode="home", cwd="~"))
+    machine.fail(shell("grep -q s2 /home/alice/.profiled-two/creds.json", mode="home", cwd="~"))

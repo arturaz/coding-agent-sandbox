@@ -1,0 +1,306 @@
+// Running commands.
+package agentsandbox.lib
+
+import cats.effect.{ExitCode, IO, Resource}
+import cats.syntax.all.*
+import _root_.cps.*
+import _root_.cps.monads.catsEffect.given
+import scala.scalanative.libc.signal as libc
+import scala.scalanative.posix.{stdlib, unistd}
+import scala.scalanative.unsafe.*
+import yantl.Newtype
+
+/** A process's exit status: 0 is success. */
+object ExitStatus extends IntNewtype:
+  val success: ExitStatus = ExitStatus(0)
+
+  extension (status: ExitStatus)
+    def isSuccess: Boolean = status == success
+
+    /** This program's exit code, the same number. */
+    def toExitCode: ExitCode = ExitCode(status.unwrap)
+type ExitStatus = ExitStatus.Type
+
+/** What a process printed to its stdout, as bash's `$(...)` has it (trailing newlines
+  * dropped, unless [[Newlines.Kept]]).
+  */
+object Stdout extends TextNewtype
+type Stdout = Stdout.Type
+
+/** A line a process printed. */
+object OutputLine extends TextNewtype
+type OutputLine = OutputLine.Type
+
+/** A command line as its words, the program first (no shell). */
+object CommandWords extends Newtype.WithoutValidationOf[Vector[String]]:
+  /** As a JSON array of strings, e.g. a command in a settings file. */
+  given upickle.default.ReadWriter[Type] = upickle.default.readwriter[Vector[String]].bimap(_.unwrap, apply)
+type CommandWords = CommandWords.Type
+
+/** Environment variables a process gets on top of this one's. */
+object Env extends Newtype.WithoutValidationOf[Map[String, String]]:
+  val empty: Env = Env(Map.empty)
+
+  extension (env: Env)
+    /** The variables as `NAME=value` words for env(1), sorted by name. */
+    def assignments: Vector[CliWord] = env.unwrap.toVector.sortBy(_._1).map((n, v) => CliWord(show"$n=$v"))
+type Env = Env.Type
+
+/** Where a process's stderr goes when its stdout is read. */
+enum Stderr:
+  /** To the terminal (this program's stderr). */
+  case Terminal
+  /** Into the output, with stdout (bash's `2>&1`). */
+  case IntoOutput
+
+/** Whether the trailing newlines of a process's output are kept. */
+enum Newlines:
+  /** Dropped, as bash's `$(...)` does. */
+  case Dropped
+  /** Kept, e.g. for a file's content. */
+  case Kept
+
+object Proc:
+
+  /** Runs `proc` and returns its exit status. Its output goes where `stdout`/`stderr`
+    * say (the terminal by default). Canceling (e.g. Ctrl-C) kills it.
+    */
+  def status(
+      proc: os.proc,
+      cwd: os.Path,
+      stdout: os.ProcessOutput = os.Inherit,
+      stderr: os.ProcessOutput = os.Inherit,
+      env: Env = Env.empty,
+      stdin: os.ProcessInput = os.Inherit
+  ): IO[ExitStatus] =
+    spawned(proc, cwd, stdin, stdout, stderr, env)
+      .use(p => untilEnded(p)(IO.blocking(p.waitFor())) *> IO(ExitStatus(p.exitCode())))
+
+  /** Runs `proc` with `stdin` as its input, returning its exit status and its output
+    * (trailing newlines dropped, unless `newlines` says they are kept). Its stderr goes
+    * where `stderr` says.
+    */
+  def output(
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput = os.Inherit,
+      stderr: Stderr = Stderr.Terminal,
+      env: Env = Env.empty,
+      newlines: Newlines = Newlines.Dropped
+  ): IO[(ExitStatus, Stdout)] =
+    spawned(proc, cwd, stdin, os.Pipe, if stderr == Stderr.IntoOutput then os.Pipe else os.Inherit, env, stderr)
+      .use { p =>
+        untilEnded(p)(IO.blocking {
+          val out = String(p.stdout.readAllBytes(), "UTF-8")
+          // waitFor's Boolean (whether it ended in time) is always true without a timeout.
+          p.waitFor(): Unit
+          (ExitStatus(p.exitCode()), Stdout(if newlines == Newlines.Kept then out else dropNewlines(out)))
+        })
+      }
+
+  /** As [[output]], but `proc`'s stderr goes into `filter`'s stdin (bash's `proc 2>
+    * >(filter)`), and `filter`'s own output goes to the terminal. Returns when both have
+    * ended. Canceling kills both. `filterEnv` is added to `filter`'s environment.
+    */
+  def outputThrough(
+      proc: os.proc,
+      filter: os.proc,
+      cwd: os.Path,
+      filterEnv: Env = Env.empty
+  ): IO[(ExitStatus, Stdout)] =
+    spawned(proc, cwd, os.Inherit, os.Pipe, os.Pipe, Env.empty)
+      .flatMap(p => spawned(filter, cwd, p.stderr.wrapped, os.Inherit, os.Inherit, filterEnv).tupleLeft(p))
+      .use { (p, f) =>
+        untilEnded(p, f)(IO.blocking {
+          val out = String(p.stdout.readAllBytes(), "UTF-8")
+          p.waitFor(): Unit
+          f.waitFor(): Unit
+          (ExitStatus(p.exitCode()), Stdout(dropNewlines(out)))
+        })
+      }
+
+  /** Runs `wait` (blocking: it reads `procs`' output and waits for them to end) on a
+    * fiber of its own. When canceled, it first kills `procs`, which ends the reads and
+    * waits, then cancels the fiber. Scala Native cannot interrupt a read blocked in
+    * native code. An interrupt of the read instead (`IO.interruptible`) waited until the
+    * processes ended by themselves and never got to the release that kills them.
+    */
+  private def untilEnded[A](procs: os.SubProcess*)(wait: IO[A]): IO[A] =
+    wait.start.flatMap(fiber =>
+      fiber
+        .joinWith(IO.canceled *> IO.never)
+        .onCancel(IO.blocking(procs.foreach(p => if p.isAlive() then p.destroy())) *> fiber.cancel)
+    )
+
+  private def dropNewlines(out: String): String = out.reverse.dropWhile(_ == '\n').reverse
+
+  /** As [[output]], failing with `error` (given the output) unless it exits 0. */
+  def outputOr(
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput = os.Inherit,
+      stderr: Stderr = Stderr.Terminal,
+      env: Env = Env.empty
+  )(error: Stdout => Message): ScriptT[Stdout] = async[ScriptT] {
+    output(proc, cwd, stdin, stderr, env).await match
+      case (status, out) if status.isSuccess => out
+      case (_, out)                          => fail[Stdout](error(out)).await
+  }
+
+  /** As [[outputOr]], failing with "`<command>` failed.". */
+  def capture(proc: os.proc, cwd: os.Path, env: Env = Env.empty): ScriptT[Stdout] =
+    outputOr(proc, cwd, env = env)(_ => msg"`${render(proc)}` failed.")
+
+  /** The command line, for messages. */
+  def render(proc: os.proc): CommandLine = CommandLine.of(proc)
+
+  /** Canceling (e.g. Ctrl-C) kills it (the Resource's release). Never use os-lib's
+    * `destroyOnExit` (its default). It registers a shutdown hook, and Scala Native's
+    * `Runtime.addShutdownHook` replaces cats-effect's SIGINT/SIGTERM handlers with its
+    * own, which exits at once. Ctrl-C would then skip every release: the child stays
+    * running, and the terminal's settings and temporary files are not restored. This is
+    * the only place where this program starts processes. Nothing may call
+    * `addShutdownHook`.
+    */
+  private def spawned(
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput,
+      stdout: os.ProcessOutput,
+      stderr: os.ProcessOutput,
+      env: Env,
+      merge: Stderr = Stderr.Terminal
+  ): Resource[IO, os.SubProcess] =
+    Resource.make(
+      IO.blocking(
+        proc.spawn(
+          cwd = cwd,
+          env = env.unwrap,
+          stdin = stdin,
+          stdout = stdout,
+          stderr = stderr,
+          mergeErrIntoOut = merge == Stderr.IntoOutput,
+          destroyOnExit = false
+        )
+      )
+    )(p => IO.blocking(if p.isAlive() then p.destroy()))
+
+  /** As [[status]], failing unless it exits 0. */
+  def succeed(proc: os.proc, cwd: os.Path): ScriptT[Unit] =
+    succeedOr(proc, cwd)(status => msg"`${render(proc)}` exited with $status.")
+
+  /** As [[status]], failing with `error` (given the exit status) unless it exits 0. */
+  def succeedOr(proc: os.proc, cwd: os.Path, env: Env = Env.empty, stdin: os.ProcessInput = os.Inherit)(
+      error: ExitStatus => Message
+  ): ScriptT[Unit] = async[ScriptT] {
+    val code = status(proc, cwd, env = env, stdin = stdin).await
+    failUnless(code.isSuccess)(error(code)).await
+  }
+
+  /** As [[status]], for an interactive program. It gives the program the terminal as
+    * bash's `exec` would: Ctrl-C goes to the program (e.g. a Python shell's
+    * KeyboardInterrupt), so it does not end this script and leave the program
+    * behind. Ctrl-C is back to normal when the program exits.
+    */
+  def foreground(proc: os.proc, cwd: os.Path, env: Env = Env.empty): IO[ExitStatus] =
+    // The previous disposition (the SIGINT handler of cats-effect's runtime, which
+    // cancels the program) is put back afterwards.
+    Resource
+      .make(IO(libc.signal(libc.SIGINT, libc.SIG_IGN)))(previous =>
+        IO(libc.signal(libc.SIGINT, previous)).void
+      )
+      .surround(status(proc, cwd, env = env))
+
+  /** Starts `proc` in the background (its output goes to the terminal) and does not
+    * wait for it. The caller ends it (`destroy()`) or lets it run. It is not killed
+    * when this program ends.
+    */
+  def background(proc: os.proc, cwd: os.Path): IO[os.SubProcess] =
+    IO.blocking(proc.spawn(cwd = cwd, stdin = os.Inherit, stdout = os.Inherit, stderr = os.Inherit, destroyOnExit = false))
+
+  /** Runs `proc` until it ends and returns its exit status. Each line of its stdout
+    * goes to `f` as it comes, and its stderr goes to the terminal. Canceling kills it.
+    */
+  def eachLine(proc: os.proc, cwd: os.Path)(f: OutputLine => IO[Unit]): IO[ExitStatus] =
+    spawned(proc, cwd, os.Inherit, os.Pipe, os.Inherit, Env.empty).use { p =>
+      def loop: IO[Unit] =
+        IO.blocking(Option(p.stdout.readLine())).flatMap {
+          case Some(line) => f(OutputLine(line)) >> loop
+          case None       => IO.unit
+        }
+      // When canceled (e.g. SIGTERM), it kills the process, which ends the read.
+      untilEnded(p)(loop >> IO.blocking(p.waitFor())) >> IO(ExitStatus(p.exitCode()))
+    }
+
+  /** Runs `proc` until it ends and returns its exit status and what `f` made of its
+    * stderr. Each line of its stderr goes to the terminal (this program's stderr, as it
+    * is). Then it goes to `f`, with what `f` made of the lines before it (at first,
+    * `init`). Its stdout goes to the terminal. Canceling kills it.
+    */
+  def foldStderr[S](proc: os.proc, cwd: os.Path)(init: S)(f: (S, OutputLine) => S): IO[(ExitStatus, S)] =
+    spawned(proc, cwd, os.Inherit, os.Inherit, os.Pipe, Env.empty).use { p =>
+      def loop(state: S): IO[S] =
+        IO.blocking(Option(p.stderr.readLine())).flatMap {
+          case Some(line) => Output.plain.errorln(line) >> loop(f(state, OutputLine(line)))
+          case None       => IO.pure(state)
+        }
+      // When canceled (e.g. SIGTERM), it kills the process, which ends the read.
+      untilEnded(p)(loop(init) <* IO.blocking(p.waitFor())).map(state => (ExitStatus(p.exitCode()), state))
+    }
+
+  /** Replaces this program with `command` (execvp, as bash's `exec`: the same
+    * process, terminal and PATH lookup), in `cwd` if given, with `env` added to this
+    * process's environment. It flushes stdout and stderr first. It returns only when
+    * that fails.
+    */
+  def exec(command: CommandWords, cwd: Option[os.Path] = None, env: Env = Env.empty): ScriptT[Nothing] = async[ScriptT] {
+    IO.blocking(execvp(command.unwrap, cwd, env)).await
+    fail[Nothing](msg"could not run ${command.unwrap.headOption.getOrElse("")}.").await
+  }
+
+  private def execvp(words: Vector[String], cwd: Option[os.Path], env: Env): Unit =
+    System.out.flush()
+    System.err.flush()
+
+    Zone.acquire { implicit z =>
+      val envOk = env.unwrap.forall((name, value) => stdlib.setenv(toCString(name), toCString(value), 1) == 0)
+      val chdirOk = envOk && cwd.forall(dir => unistd.chdir(toCString(dir.toString)) == 0)
+
+      if chdirOk then
+        val argv = alloc[CString](words.size + 1)
+        words.zipWithIndex.foreach((word, i) => argv(i) = toCString(word))
+        argv(words.size) = null
+        val _ = unistd.execvp(argv(0), argv)
+    }
+
+  /** Starts the wrapper that started this program (nix/lib/scripts-command.nix sets
+    * `SCRIPTS_COMMAND`) again, as root through sudo with `args`. sudo asks for the
+    * password itself. See [[exec]].
+    */
+  def execSelfWithSudo(args: CliArgs): ScriptT[Nothing] = async[ScriptT] {
+    val self = IO(sys.env.get("SCRIPTS_COMMAND").filter(_.nonEmpty)).await
+
+    self match
+      case Some(command) => exec(CommandWords("sudo" +: command +: args.unwrap.toVector)).await
+      case None          => fail[Nothing](msg"run it with sudo.").await
+  }
+
+  /** Runs `proc` with its output into `dest`, through a temporary file next to it, so
+    * a failure leaves `dest` as it was. Returns whether it succeeded (exited 0).
+    */
+  def intoFile(
+      dest: os.Path,
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput = os.Inherit,
+      stderr: os.ProcessOutput = os.Inherit
+  ): IO[Boolean] =
+    val tmp = dest / os.up / show"${dest.last}.tmp"
+
+    status(proc, cwd, tmp, stderr, stdin = stdin).flatMap { code =>
+      if code.isSuccess then IO.blocking(os.move.over(tmp, dest)).as(true)
+      else IO.blocking(os.remove(tmp)).as(false)
+    }
+
+  /** Discards a command's output. */
+  val devNull: os.ProcessOutput = os.Path("/dev/null")

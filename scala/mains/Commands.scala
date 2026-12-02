@@ -1,0 +1,33 @@
+// The program of the coding agents' sandbox, `agent-sandbox` (the build's main for
+// it, packages/scala-native.nix). Each script is a subcommand. The Nix module
+// (nix/module/) runs them through nix/lib/scripts-command.nix, with their
+// settings in `--config`. See docs/agent-sandbox.md.
+package agentsandbox.commands
+
+import cats.effect.ExitCode
+import cats.syntax.all.*
+import agentsandbox.lib.*
+
+object Main extends ScriptApp:
+  val commands: Vector[Subcommand] = Vector(
+    Subcommand.machine(CommandName("agent-sandbox"), Help("run a coding agent in its sandbox (nix/module/sandbox.nix)"), agentsandbox.sandbox.Main.program, agentsandbox.sandbox.Main.command),
+    Subcommand.machine(CommandName("agent-denials"), Help("show the network requests of the coding agents that nono's proxy refused"), agentsandbox.denials.Main.program, agentsandbox.denials.Main.command, agentsandbox.denials.Main.choices),
+    Subcommand.machine(CommandName("agent-host-command"), Help("run a command of a coding agent outside its sandbox, if its rule allows it (nix/module/host-commands.nix)"), agentsandbox.host_command.Main.program, agentsandbox.host_command.Main.command),
+    Subcommand.machine(CommandName("agent-approve"), Help("ask the user whether a coding agent can reach a domain that is not listed"), agentsandbox.approve.Main.program, agentsandbox.approve.Main.command),
+    Subcommand.machine(CommandName("agent-open-url"), Help("open a login URL of a coding agent in the user's browser"), agentsandbox.open_url.Main.program, agentsandbox.open_url.Main.command),
+    Subcommand.withSettings(CommandName("agent-mode"), Help("start a coding agent in one of its modes, and tell when to use each"), agentsandbox.mode.Main.program, agentsandbox.mode.Main.readConfig, agentsandbox.mode.Main.spec),
+    Subcommand.machine(CommandName("agent-unsandboxed"), Help("run a coding agent without its sandbox, after the user types CONFIRM"), agentsandbox.unsandboxed.Main.program, agentsandbox.unsandboxed.Main.command),
+    Subcommand.machine(CommandName("agent-move-settings"), Help("move a coding agent's settings into the home of its sandbox"), agentsandbox.move_settings.Main.program, agentsandbox.move_settings.Main.command)
+  )
+
+  val usage: Help =
+    Help(
+      show"""Usage: agent-sandbox <command> [args...]. The commands of the coding agents (claude, claude-mode, ...) run these.
+            |
+            |Commands:
+            |${Subcommand.lines(commands, commands.map(_.name.unwrap.length).max)}
+            |
+            |`<command> --help` says more.""".stripMargin
+    )
+
+  def program(args: CliArgs): ScriptT[ExitCode] = Subcommand.dispatch(commands, usage, args)

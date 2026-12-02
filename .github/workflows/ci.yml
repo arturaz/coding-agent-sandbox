@@ -1,0 +1,120 @@
+# The checks of the flake on each system, the evaluation with each kind of Nix, and on
+# the main branch the binary cache: the packages, signed with the maintainer's key
+# (the secret NIX_SIGNING_KEY), on GitHub Pages. See README.md, "The binary cache".
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # All checks (`nix flake check`): the packages, a Home Manager home, the wrong
+  # settings, and on Linux the VM test.
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # The VM test needs KVM.
+      - name: Let the build users use KVM
+        if: runner.os == 'Linux'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - uses: DeterminateSystems/determinate-nix-action@v3
+      - run: nix flake check -L
+
+  # The flake evaluates with each kind of Nix, also without flakes (default.nix).
+  flavors:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-latest, macos-latest]
+        nix: [cppnix, determinate, lix]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CppNix
+        if: matrix.nix == 'cppnix'
+        uses: cachix/install-nix-action@v31
+
+      - name: Install Determinate Nix
+        if: matrix.nix == 'determinate'
+        uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Install Lix
+        if: matrix.nix == 'lix'
+        run: |
+          curl -sSf -L https://install.lix.systems/lix | sh -s -- install --no-confirm
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+
+      - run: nix --extra-experimental-features 'nix-command flakes' flake check --no-build --all-systems
+      - run: nix-instantiate --eval --expr 'builtins.attrNames (import ./default.nix).homeManagerModules'
+
+  # The packages of one system, signed, as a binary cache in files.
+  cache-build:
+    if: github.ref == 'refs/heads/main'
+    needs: check
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/determinate-nix-action@v3
+
+      - name: Build, copy into a binary cache in files, and sign
+        env:
+          NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
+        run: |
+          nix build --no-link .#default .#agent-sandbox .#nono
+          paths=$(nix path-info --recursive .#default .#agent-sandbox .#nono)
+          nix copy --to "file://$PWD/cache?compression=zstd" $paths
+          key=$(mktemp)
+          printf '%s' "$NIX_SIGNING_KEY" > "$key"
+          nix store sign --store "file://$PWD/cache" --key-file "$key" $paths
+          rm -f "$key"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cache-${{ matrix.runner }}
+          path: cache
+
+  # The binary caches of all systems, as one, on GitHub Pages.
+  cache-deploy:
+    needs: cache-build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cache-*
+          path: cache
+          merge-multiple: true
+
+      - name: Describe the cache
+        run: printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 50\n' > cache/nix-cache-info
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: cache
+
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -1,0 +1,955 @@
+# The sandbox of the agents (agent-sandbox), and the commands of each agent. On Linux,
+# the sandbox is bubblewrap with nono inside it. On macOS, it is nono alone, with
+# Seatbelt (`Backend` in agent-sandbox).
+# `<agent>` starts the agent in the mode `sandbox`. It reaches only its network domains
+# in sandbox-settings.nix. `<agent>-mode <mode>` (agent-mode) starts it in another
+# mode of modes.nix (`sandboxModes`), with the capabilities of that mode:
+# - network `open`: it reaches all of the network, also in the sandbox (network.nix).
+# - `system`, `ssh`: it runs the commands of host-commands.nix outside the sandbox
+#   (agent-host-command). With `system`, the commands that show the system: on Linux
+#   systemctl, journalctl, ps, ..., and on macOS launchctl, log, ps, ... With `ssh`,
+#   `ssh <host> <command>`.
+# - files `home`: it reads the user's home, but not `homeHidden` (sandbox-settings.nix).
+#   It reaches only the agent's own domains that do not send data to other persons,
+#   and writes only to its own home.
+# - unsandboxed (with `programs.agent-sandbox.allowUnsandboxed`): no sandbox, from the agent's
+#   own install, after the user types CONFIRM (agent-unsandboxed).
+# `<agent>-move-settings` moves the agent's settings from the user's home into the
+# sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
+# sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
+# In each, `xdg-open` opens only the login pages of the agent in the user's browser
+# (agent-open-url). `agent-denials` shows the requests that nono's proxy refused, from
+# nono's audit (`Nono` in agent-sandbox).
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.programs.agent-sandbox;
+  homePaths = import ./home-paths.nix { inherit lib; };
+  access = import ./lib.nix { inherit lib; };
+  inherit (pkgs.stdenv.hostPlatform) isDarwin;
+  sandboxSettings = import ./sandbox-settings.nix { inherit config lib pkgs; };
+
+  scriptsCommand = import ../lib/scripts-command.nix {
+    inherit pkgs lib;
+    package = cfg.programPackage;
+  };
+
+  state = cfg.stateDir;
+
+  # The only configuration of jj for the review of the watched files (`JJ_CONFIG`), not
+  # the user's: no `fix` tools, aliases or signing of the user run on the files that an
+  # agent wrote.
+  reviewJjConfig = (pkgs.formats.toml { }).generate "agent-sandbox-review-jj.toml" {
+    user = {
+      name = "agent-sandbox";
+      email = "agent-sandbox@localhost";
+    };
+
+    # The review must show each watched file. The sandbox compares each of them too.
+    snapshot.max-new-file-size = "1GiB";
+  };
+
+  # nono's state, with its audit of each session (`Nono` in agent-sandbox).
+  nonoState = "${state}/nono";
+
+  # The paths that the home mode do not show. Also nono's audit.
+  homeHidden = map (p: "~/${p}") cfg.homeHidden ++ [ state ];
+
+  # The Nix daemon builds outside the sandbox, as root, with all of the network: a
+  # fixed-output derivation downloads any URL, and on macOS each build has the
+  # network by default. Thus a build can send data out past nono's proxy. Only a mode
+  # with `nix` gets the daemon's socket (modes.nix).
+  daemonSocket = "/nix/var/nix/daemon-socket";
+
+  # The names of the sockets in the directory `$AGENT_SANDBOX_SOCKETS` of the sandbox:
+  # to it, the agent sends a URL to open (`Opener` in agent-sandbox), or a command to
+  # run outside the sandbox (`HostCommands`).
+  sockets = {
+    opener = "open-url.sock";
+    hostCommand = "host-command.sock";
+  };
+
+  # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
+  # not the dialog, refuses the request.
+  approvalWait = cfg.approvals.timeout + 10;
+
+  # The agent's `xdg-open` (and `BROWSER`). It sends the URL to agent-open-url outside
+  # the sandbox. When agent-open-url does not open it, it shows why.
+  xdgOpen = pkgs.writeShellApplication {
+    name = "xdg-open";
+    runtimeInputs = [ pkgs.socat ];
+
+    # `-t`: how long socat waits for the answer after it sent the URL. Opening the URL
+    # can take long when xdg-open starts the browser.
+    text = ''
+      if [ "$#" -ne 1 ]; then
+        echo "Usage: xdg-open <url>" >&2
+        exit 1
+      fi
+      answer=$(printf '%s\n' "$1" | socat -t 30 - UNIX-CONNECT:"$AGENT_SANDBOX_SOCKETS/${sockets.opener}")
+      if [ -n "$answer" ]; then
+        printf '%s\n' "$answer" >&2
+        exit 1
+      fi
+    '';
+  };
+
+  # macOS: runs in the sandbox before the agent. It gives the Java programs the agent's
+  # home and nono's proxy (`Backend.Seatbelt` in agent-sandbox).
+  javaNetwork = pkgs.writeShellApplication {
+    name = "java-network";
+
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gawk
+      pkgs.gnugrep
+      pkgs.jq
+      pkgs.openssl
+    ];
+
+    text = builtins.readFile ./java-network.sh;
+  };
+
+  # The directory with the agent's `xdg-open`. On macOS also `open`, because there the
+  # agents open a URL with `open`, not with BROWSER.
+  opener = pkgs.runCommand "agent-opener" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${lib.getExe xdgOpen} "$out/bin/xdg-open"
+    ${lib.optionalString isDarwin ''ln -s ${lib.getExe xdgOpen} "$out/bin/open"''}
+  '';
+
+  # How long a command outside the sandbox can run (agent-host-command).
+  hostCommandTimeout = 30;
+
+  # The socats wait longer than agent-host-command for its answer.
+  hostCommandWait = hostCommandTimeout + 10;
+
+  # A command in the sandbox that runs outside it, with the same name (its `$0`). It
+  # sends its name and arguments to agent-host-command, and shows the answer: the
+  # exit status on the first line, then the output.
+  hostCommandClient = pkgs.writeShellApplication {
+    name = "agent-host-command-client";
+    runtimeInputs = [
+      pkgs.socat
+      pkgs.coreutils
+    ];
+
+    text = ''
+      name=$(basename "$0")
+      printf '%s\0' "$name" "$@" | socat -t ${toString hostCommandWait} - UNIX-CONNECT:"$AGENT_SANDBOX_SOCKETS/${sockets.hostCommand}" | {
+        if ! IFS= read -r status || [[ ! "$status" =~ ^[0-9]+$ ]]; then
+          echo "$name: agent-host-command did not answer. ''${status:-}" >&2
+          cat >&2
+          exit 1
+        fi
+        cat
+        exit "$status"
+      }
+    '';
+  };
+
+  # The directory of the commands in `commands` (an attrset by name), each a link to
+  # hostCommandClient.
+  hostCommandBin =
+    commands:
+    pkgs.runCommand "agent-host-commands" { } ''
+      mkdir -p "$out/bin"
+      for name in ${lib.escapeShellArgs (lib.attrNames commands)}; do
+        ln -s ${lib.getExe hostCommandClient} "$out/bin/$name"
+      done
+    '';
+
+  # Linux: when the sandbox stops (`setpriv --pdeathsig` sends TERM), removes each of
+  # its arguments that is an empty directory (`projectFixedDirs`). rmdir removes only
+  # an empty directory: a file that the user put there stays.
+  removeEmptyDirs = pkgs.writeShellApplication {
+    name = "agent-remove-empty-dirs";
+    runtimeInputs = [ pkgs.coreutils ];
+
+    text = ''
+      sleeper=""
+      trap '[ -n "$sleeper" ] && kill "$sleeper" 2>/dev/null; rmdir -- "$@" 2>/dev/null; exit 0' TERM HUP
+      while true; do
+        sleep 86400 &
+        sleeper=$!
+        wait "$sleeper" || true
+      done
+    '';
+  };
+
+  # Linux: starts the agent with a seccomp filter, in nono (seccomp.py).
+  seccompFilter = pkgs.writers.writePython3Bin "agent-seccomp" {
+    libraries = [ pkgs.python3Packages.seccomp ];
+  } (builtins.readFile ./seccomp.py);
+
+  # What the sandbox of `sandboxed` gives the agent, from the same arguments. Both
+  # `sandboxed` and agent-mode's `--details` (`accessOf`) use it.
+  parts =
+    {
+      openNetwork ? false,
+      hostCommands ? { },
+      homeMode ? false,
+      updateMode ? false,
+      nixDaemon ? false,
+      readOnly,
+      domains,
+      homeDomains,
+      fixedFiles ? { },
+      ...
+    }:
+    let
+      # The install sandbox: npm's registry, and the agent's own domains that do not
+      # send data to other persons (its installer and updates).
+      updateDomains = {
+        "registry.npmjs.org" = access.readOnly;
+      }
+      // homeDomains;
+
+      agentDomains =
+        if updateMode then
+          updateDomains
+        else if homeMode then
+          homeDomains
+        else
+          domains;
+    in
+    {
+      hostCommands = cfg.withSuspend hostCommands;
+
+      # Only the install sandbox writes them.
+      installs = lib.optionals (!updateMode) sandboxSettings.installs;
+
+      # Each with the file that the sandbox copies when it does not exist
+      # (`FixedFile` in agent-sandbox).
+      fixed = lib.mapAttrsToList (path: text: {
+        inherit path;
+        initial = pkgs.writeText (lib.strings.sanitizeDerivationName "agent-fixed-${baseNameOf path}") text;
+      }) fixedFiles;
+
+      fixedPaths = lib.attrNames fixedFiles;
+      readOnly = readOnly ++ cfg.readOnly;
+      hidden = lib.optionals homeMode homeHidden ++ lib.optional (!nixDaemon) daemonSocket;
+      inherit agentDomains;
+
+      # Not the domains of all agents in the home mode and the install sandbox.
+      proxyDomains = cfg.proxyDomains {
+        domains = agentDomains;
+        inherit openNetwork;
+        homeMode = homeMode || updateMode;
+      };
+
+      # Not in the home mode: a TCP server gets all that the agent sends.
+      tcp = lib.optionalAttrs (!homeMode && !updateMode) cfg.tcp;
+    };
+
+  # What agent-mode's `--details` shows of the sandbox of `sandboxed` with these
+  # arguments (`SandboxAccess` in agent-mode).
+  accessOf =
+    args@{
+      homeMode ? false,
+      openNetwork ? false,
+      nixDaemon ? false,
+      sshHosts ? { },
+      sandboxHome ? cfg.home,
+      projectStore ? cfg.projectStore,
+      forwardPorts,
+      loginPages,
+      ...
+    }:
+    let
+      p = parts args;
+      exceptFixed = lib.optionalString (
+        p.fixedPaths != [ ]
+      ) ", except ${lib.concatStringsSep ", " p.fixedPaths}";
+
+      # macOS: in these directories, the session reaches only the project's entry
+      # (`ownProjectRules` in agent-sandbox).
+      pathNameDirs = lib.attrNames (
+        lib.filterAttrs (_: moveIn: moveIn == "pathName") (args.projectState or { })
+      );
+      ownEntryOnly = lib.optionalString (
+        isDarwin && pathNameDirs != [ ]
+      ) ", and in ${lib.concatStringsSep ", " pathNameDirs} only the project's entry";
+    in
+    {
+      readWrite =
+        (
+          if homeMode then
+            [ "${sandboxHome} (the agents' home${exceptFixed})" ]
+          else
+            [
+              "the project, except ${
+                lib.concatStringsSep ", " (sandboxSettings.projectReadOnly ++ sandboxSettings.projectFixedDirs)
+              }"
+              "${sandboxHome} (the agents' home${
+                lib.optionalString (!isDarwin) ", at the path of your home"
+              }${exceptFixed}${ownEntryOnly})"
+            ]
+            ++
+              lib.optional (!isDarwin && args.projectState or { } != { })
+                "${projectStore}/<the project> (in the agents' home: ${lib.concatStringsSep ", " (lib.attrNames args.projectState)})"
+        )
+        ++ [
+          (if isDarwin then "${sandboxSettings.darwinTmp sandboxHome} (its TMPDIR)" else "/tmp (its own)")
+        ];
+
+      readOnly =
+        (
+          if isDarwin then
+            [ "the system's directories (nono's base profile)" ]
+          else
+            sandboxSettings.systemPaths
+        )
+        # In the home mode, `readOnly` is in the home.
+        ++ (if homeMode then [ "~/ (your home)" ] else p.readOnly);
+
+      inherit (p) hidden;
+
+      domains =
+        if p.proxyDomains == null then
+          null
+        else
+          lib.mapAttrsToList (domain: endpoints: { inherit domain endpoints; }) p.proxyDomains;
+
+      tcp = lib.attrNames p.tcp;
+
+      hostCommands = lib.mapAttrsToList (name: rule: {
+        inherit name;
+        inherit (rule) verbs;
+      }) p.hostCommands;
+
+      other =
+        lib.optional nixDaemon "the Nix daemon (nix build), which builds and downloads outside the sandbox"
+        ++ lib.optional (
+          cfg.approvals.enable && !homeMode && !openNetwork
+        ) "a domain that is not listed, after you allow it in a dialog (programs.agent-sandbox.approvals)"
+        ++ map (page: "your browser, for the login page ${page}") loginPages
+        ++ map (port: "the port of the host in ${port}, if it is set") forwardPorts
+        ++ lib.mapAttrsToList (
+          name: h: "ssh ${name}: any command as ${h.user}@${h.host}:${toString h.port}, with the key ${h.key}"
+        ) sshHosts;
+    };
+
+  # The agent in the sandbox. With `openNetwork`, it reaches all of the network, also
+  # in nono (network.nix). With `hostCommands` (an attrset of the rules of
+  # host-commands.nix), it runs these commands outside the sandbox. With
+  # `programs.agent-sandbox.allowSuspend`, also `systemctl suspend`. With `homeMode`, it reads
+  # the user's home in place of a project, and reaches only `homeDomains`. `parts`
+  # reads the other arguments.
+  #
+  # With `install` (the agent's `install`, not null), the command first installs the
+  # agent, or asks whether to update it, in the install sandbox (`updateMode`): no
+  # project, no file of the user, and only the domains of the updates. It can write
+  # `installs`. `agentName` is the agent's name, also for its other modes.
+  sandboxed =
+    {
+      name,
+      program,
+      openNetwork ? false,
+      homeMode ? false,
+      updateMode ? false,
+      nixDaemon ? false,
+      sandboxHome ? cfg.home,
+      projectStore ? cfg.projectStore,
+      forwardPorts,
+      loginPages,
+      loginCodePages,
+      install ? null,
+      watched ? null,
+      agentName ? name,
+      ...
+    }@args:
+    let
+      p = parts args;
+      inherit (p) hostCommands;
+
+      # The directories of the agents' home of which each project has its own
+      # (`ProjectState` in agent-sandbox).
+      projectState = lib.mapAttrsToList (path: moveIn: {
+        inherit path;
+        moveIn = if moveIn == "pathName" then "PathName" else "Nothing";
+      }) (args.projectState or { });
+
+      installSandbox = sandboxed (
+        args
+        // {
+          name = "${agentName}-install";
+          inherit (install) program;
+          openNetwork = false;
+          homeMode = false;
+          updateMode = true;
+          nixDaemon = false;
+          hostCommands = { };
+          sshHosts = { };
+          forwardPorts = [ ];
+          loginPages = [ ];
+          loginCodePages = { };
+          install = null;
+        }
+      );
+    in
+    scriptsCommand {
+      inherit name;
+      subcommand = "agent-sandbox";
+      passArgs = true;
+
+      settings = {
+        inherit name;
+        program = lib.getExe program;
+
+        # All agents without profiles share `cfg.home`, and each profile gets its own.
+        inherit sandboxHome;
+        inherit (p) readOnly fixed installs;
+        inherit (sandboxSettings) keepEnv;
+
+        watch =
+          if updateMode || watched == null || (watched.json == { } && watched.trees == [ ]) then
+            null
+          else
+            {
+              # The state at the last start, outside the agents' home.
+              stamp = "${cfg.stateDir}/watched/${agentName}.json";
+              json = lib.mapAttrsToList (path: keys: { inherit path keys; }) watched.json;
+              inherit (watched) trees;
+              summarized = lib.mapAttrsToList (path: about: { inherit path about; }) watched.summarized;
+
+              review = {
+                # The accepted states, outside the agents' home: the agent cannot change
+                # them.
+                repo = "${cfg.stateDir}/watched/${agentName}";
+                jj = lib.getExe pkgs.jujutsu;
+                jjConfig = reviewJjConfig;
+                coreutils = "${pkgs.coreutils}/bin";
+                command = cfg.reviewCommand;
+              };
+              sha256sum = lib.getExe' pkgs.coreutils "sha256sum";
+            };
+
+        install =
+          if install == null then
+            null
+          else
+            {
+              sandbox = lib.getExe installSandbox;
+              inherit (install) installed versions;
+
+              # The time of the last look for an update, outside the agents' home.
+              stamp = "${cfg.stateDir}/update-checked/${agentName}";
+            };
+
+        # The name of the sandbox, for the prompt of the shell (shellRc).
+        setEnv = sandboxSettings.setEnv sandboxHome homeMode // {
+          AGENT_SANDBOX_NAME = name;
+        };
+
+        access =
+          if updateMode then
+            "Update"
+          else if homeMode then
+            "Home"
+          else
+            "Project";
+
+        backend =
+          if isDarwin then
+            {
+              "$type" = "Seatbelt";
+              env = lib.getExe' pkgs.coreutils "env";
+              tmp = sandboxSettings.darwinTmp sandboxHome;
+              javaNetwork = lib.getExe javaNetwork;
+              socketDirs = sandboxSettings.darwinSocketDirs sandboxHome;
+              inherit projectState;
+            }
+          else
+            {
+              "$type" = "Bubblewrap";
+              inherit (cfg.linux) bwrap;
+              setpriv = lib.getExe' pkgs.util-linux "setpriv";
+              seccomp = "${seccompFilter}/bin/agent-seccomp";
+              system = sandboxSettings.systemPaths;
+              inherit (sandboxSettings) projectReadOnly projectFixedDirs;
+              inherit projectStore projectState;
+              removeEmptyDirs = lib.getExe removeEmptyDirs;
+              socketDir = cfg.forwardedPortsDir;
+              inherit (p) hidden;
+            };
+
+        network = if openNetwork then "Open" else "Listed";
+
+        nono = {
+          program = lib.getExe cfg.nonoPackage;
+          profile = cfg.nonoProfile (
+            {
+              inherit sandboxHome;
+              domains = p.agentDomains;
+              fixed = p.fixedPaths;
+              fixedDirs = p.installs;
+              inherit openNetwork updateMode nixDaemon;
+            }
+            // lib.optionalAttrs homeMode { home.hidden = p.hidden; }
+          );
+          state = nonoState;
+          profiles = "${state}/profiles";
+
+          # Long enough to look back at the refused requests of the last weeks.
+          keepDays = 30;
+        };
+
+        forwarding = {
+          socat = lib.getExe pkgs.socat;
+          shell = lib.getExe pkgs.dash;
+          portVars = forwardPorts;
+
+          tcp = lib.mapAttrsToList (server: t: {
+            inherit server;
+            local = t.localPort;
+          }) p.tcp;
+        };
+
+        opener = {
+          receiver = lib.getExe (scriptsCommand {
+            name = "${name}-open-url";
+            subcommand = "agent-open-url";
+            settings = {
+              pages = loginPages;
+              browser = if isDarwin then "MacOpen" else "XdgOpen";
+
+              # With the open network, the browser reaches the agent's localhost.
+              codePages = lib.optionals (!openNetwork) (
+                lib.mapAttrsToList (page: codePage: { inherit page codePage; }) loginCodePages
+              );
+            };
+          });
+
+          bin = "${opener}/bin";
+          socket = sockets.opener;
+        };
+
+        # Not in the home mode, which sends data only to the agent's API, nor in the
+        # install sandbox. The open network asks nothing.
+        approval =
+          if !cfg.approvals.enable || homeMode || updateMode || openNetwork then
+            null
+          else
+            {
+              receiver = lib.getExe (scriptsCommand {
+                name = "${name}-approve";
+                subcommand = "agent-approve";
+
+                settings = {
+                  inherit name;
+                  dialog = lib.getExe cfg.approvals.dialog;
+                  inherit (cfg.approvals) timeout;
+                };
+              });
+
+              socket = "approve.sock";
+              timeout = approvalWait;
+            };
+
+        hostCommands =
+          if hostCommands == { } then
+            null
+          else
+            {
+              receiver = lib.getExe (scriptsCommand {
+                name = "${name}-host-command";
+                subcommand = "agent-host-command";
+
+                settings = {
+                  commands = hostCommands;
+                  timeout = hostCommandTimeout;
+
+                  # Enough for the journal of a unit. The agent reads all of it.
+                  outputLimit = 4 * 1024 * 1024;
+                  shell = lib.getExe pkgs.dash;
+                };
+              });
+
+              bin = "${hostCommandBin hostCommands}/bin";
+              socket = sockets.hostCommand;
+              answerWait = hostCommandWait;
+            };
+      };
+    };
+
+  # Moves the agent's `settings` from the user's home into the sandbox's home, but not
+  # its `readOnly` paths (agent-move-settings).
+  moveSettings =
+    name: sandboxHome: spec:
+    scriptsCommand {
+      name = "${name}-move-settings";
+      subcommand = "agent-move-settings";
+
+      settings = {
+        home = "~";
+        inherit sandboxHome;
+        paths = spec.settings;
+        keep = map homePaths.relative spec.readOnly;
+      };
+    };
+
+  # The arguments of `sandboxed` for each mode of `<name>` (modes.nix), by the name of
+  # the mode. The names of the commands (`<name>`, `<name>-<mode>`) are the names of
+  # the sessions in nono's audit.
+  sandboxModes =
+    {
+      name,
+      spec,
+      sandboxHome ? cfg.home,
+      projectStore ? cfg.projectStore,
+      agentName ? name,
+    }:
+    lib.mapAttrs (
+      mode: m:
+      spec
+      // {
+        name = if mode == "sandbox" then name else "${name}-${mode}";
+        inherit agentName sandboxHome projectStore;
+        openNetwork = m.network == "open";
+        homeMode = m.files == "home";
+        nixDaemon = m.nix;
+        hostCommands = lib.optionalAttrs m.system cfg.systemCommands // cfg.sshCommands m.ssh;
+        sshHosts = m.ssh;
+
+        domains = access.merge [
+          spec.domains
+          m.domains
+        ];
+      }
+    ) cfg.modes;
+
+  # What agent-mode needs to know of a mode (`Capabilities` in agent-mode): from it,
+  # agent-mode tells the danger of the mode and what it gives.
+  capabilitiesOf = m: {
+    files = if m.files == "home" then "Home" else "Project";
+    network = if m.network == "open" then "Open" else "Listed";
+    system = if m.system then "Shown" else "Hidden";
+    nix = if m.nix then "Daemon" else "Off";
+    domains = lib.attrNames m.domains;
+
+    ssh = lib.mapAttrsToList (name: h: {
+      inherit name;
+      target = "${h.user}@${h.host}:${toString h.port}";
+    }) m.ssh;
+  };
+
+  # The agent without the sandbox, after the user types CONFIRM. Null when it is off,
+  # or when the agent has no `unsandboxed` command.
+  unsandboxedCommand =
+    {
+      name,
+      spec,
+      unsandboxedEnv ? { },
+    }:
+    if cfg.allowUnsandboxed && spec.unsandboxed or null != null then
+      scriptsCommand {
+        name = "${name}-unsandboxed";
+        subcommand = "agent-unsandboxed";
+        passArgs = true;
+
+        settings = {
+          inherit name;
+          program = lib.getExe spec.unsandboxed;
+          env = unsandboxedEnv;
+
+          settingsFiles = lib.mapAttrsToList (path: safe: {
+            inherit path safe;
+          }) spec.safeProjectSettings;
+        };
+      }
+    else
+      null;
+
+  # `<name>-mode <mode>`: starts `<name>` in a mode (agent-mode). The commands of the
+  # modes are not in PATH. Each mode also has its access, for `--details`.
+  modeCommand =
+    {
+      name,
+      spec,
+      sandboxHome ? cfg.home,
+      projectStore ? cfg.projectStore,
+      unsandboxedEnv ? { },
+      agentName ? name,
+    }:
+    let
+      unsandboxed = unsandboxedCommand { inherit name spec unsandboxedEnv; };
+    in
+    scriptsCommand {
+      name = "${name}-mode";
+      subcommand = "agent-mode";
+
+      settings = {
+        inherit name;
+
+        modes =
+          lib.mapAttrsToList
+            (mode: args: {
+              name = mode;
+              inherit (cfg.modes.${mode}) use;
+              program = lib.getExe (sandboxed args);
+              capabilities = capabilitiesOf cfg.modes.${mode};
+              access = accessOf args;
+            })
+            (sandboxModes {
+              inherit
+                name
+                spec
+                sandboxHome
+                projectStore
+                agentName
+                ;
+            });
+
+        # The mode without the sandbox, or why the agent does not have it.
+        unsandboxed =
+          if unsandboxed != null then
+            {
+              "$type" = "On";
+              program = lib.getExe unsandboxed;
+            }
+          else
+            {
+              "$type" = "Off";
+
+              reason =
+                if spec.unsandboxed or null == null then
+                  spec.whyNoUnsandboxed
+                else
+                  "programs.agent-sandbox.allowUnsandboxed is false.";
+            };
+      };
+    };
+
+  # The default instance of `agent`, or null when none is marked default.
+  defaultInstanceOf =
+    agent:
+    lib.findFirst (e: e.value.agent == agent && e.value.isDefault) null (
+      lib.attrsToList cfg.agentInstances
+    );
+
+  # For each agent instance: `<name>` (the sandbox), `<name>-mode` and `<name>-move-settings`.
+  instanceCommands = lib.concatLists (
+    lib.mapAttrsToList (
+      name: inst:
+      let
+        spec = cfg.agents.${inst.agent};
+      in
+      [
+        (sandboxed
+          (sandboxModes {
+            inherit name spec;
+            inherit (inst) sandboxHome projectStore;
+          }).sandbox
+        )
+        (modeCommand {
+          inherit name spec;
+          inherit (inst) sandboxHome projectStore unsandboxedEnv;
+        })
+        (moveSettings name inst.sandboxHome spec)
+      ]
+    ) cfg.agentInstances
+  );
+
+  # For each active agent with profiles: `<agent>`, `<agent>-mode` and
+  # `<agent>-move-settings` alias to its default profile.
+  profileAliasCommands = lib.concatLists (
+    lib.mapAttrsToList (
+      agent: spec:
+      let
+        defaultEntry = defaultInstanceOf agent;
+      in
+      lib.optionals (cfg.profiles.${agent} or { } != { } && defaultEntry != null) (
+        let
+          defaultName = defaultEntry.name;
+          inst = defaultEntry.value;
+          defaultSandbox =
+            sandboxed
+              (sandboxModes {
+                name = defaultName;
+                inherit spec;
+                inherit (inst) sandboxHome projectStore;
+              }).sandbox;
+        in
+        [
+          (pkgs.runCommand agent { meta.mainProgram = agent; } ''
+            mkdir -p "$out/bin"
+            ln -s ${lib.getExe defaultSandbox} "$out/bin/${agent}"
+          '')
+          (modeCommand {
+            name = agent;
+            agentName = defaultName;
+            inherit spec;
+            inherit (inst) sandboxHome projectStore unsandboxedEnv;
+          })
+          (moveSettings agent inst.sandboxHome spec)
+        ]
+      )
+    ) cfg.activeAgents
+  );
+
+  commands = instanceCommands ++ profileAliasCommands;
+
+  # The bash startup file of the shell. The prompt starts with the name of the sandbox
+  # (`AGENT_SANDBOX_NAME`), thus the user sees which sandbox the shell is in.
+  shellRc = pkgs.writeText "agent-shell-bashrc" ''
+    if [ -f ~/.bashrc ]; then . ~/.bashrc; fi
+    PS1='\[\e[1;33m\](''${AGENT_SANDBOX_NAME})\[\e[0m\] '"''${PS1:-\\h:\\W \\u\\$ }"
+  '';
+
+  # A shell in the sandbox, with `shellPackages`. It can read and reach what each of the
+  # agents can read and reach.
+  agents = lib.attrValues cfg.activeAgents;
+
+  shell = {
+    program = pkgs.writeShellApplication {
+      name = "agent-shell";
+      runtimeInputs = [ pkgs.bashInteractive ] ++ cfg.shellPackages;
+      text = ''exec bash --rcfile ${shellRc} "$@"'';
+    };
+    readOnly = lib.unique (lib.concatMap (a: a.readOnly) agents);
+    forwardPorts = lib.unique (lib.concatMap (a: a.forwardPorts) agents);
+    domains = lib.mergeAttrsList (map (a: a.domains) agents);
+    homeDomains = lib.mergeAttrsList (map (a: a.homeDomains) agents);
+    loginPages = lib.unique (lib.concatMap (a: a.loginPages) agents);
+    loginCodePages = lib.mergeAttrsList (map (a: a.loginCodePages) agents);
+    fixedFiles = lib.mergeAttrsList (map (a: a.fixedFiles) agents);
+    projectState = lib.mergeAttrsList (map (a: a.projectState) agents);
+    whyNoUnsandboxed = "outside the sandbox, use your own shell.";
+  };
+
+  shellCommands = [
+    (sandboxed
+      (sandboxModes {
+        name = "agent-shell";
+        spec = shell;
+      }).sandbox
+    )
+    (modeCommand {
+      name = "agent-shell";
+      spec = shell;
+    })
+  ];
+
+  # Shows the requests that nono's proxy refused, outside the sandbox.
+  denials = scriptsCommand {
+    name = "agent-denials";
+    settings = {
+      state = nonoState;
+
+      # The time of the last `agent-denials clear`.
+      cleared = "${state}/denials-cleared";
+    };
+  };
+
+  # The VS Code extension of Claude Code starts this program in place of its own
+  # `claude` (`claudeVscodeWrapper`). Its first argument is the path of the
+  # extension's own `claude`. The agent in the sandbox replaces it, so it is removed.
+  defaultClaudeEntry = defaultInstanceOf "claude";
+
+  claudeVscode =
+    let
+      name = defaultClaudeEntry.name;
+      inst = defaultClaudeEntry.value;
+      cmd =
+        sandboxed
+          (sandboxModes {
+            inherit name;
+            spec = cfg.agents.claude;
+            inherit (inst) sandboxHome projectStore;
+          }).sandbox;
+    in
+    pkgs.writeShellApplication {
+      name = "claude-vscode";
+      runtimeInputs = [ cmd ];
+
+      text = ''
+        if [[ "''${1:-}" == /*/claude ]]; then shift; fi
+        exec ${name} "$@"
+      '';
+    };
+in
+{
+  options.programs.agent-sandbox = {
+    # Linux: the Unix sockets of the ports that the agent reaches on the host's loopback
+    # (`forwardPorts`, `Backend.Bubblewrap` of agent-sandbox), and of the session's
+    # sockets (`sockets`).
+    forwardedPortsDir = lib.mkOption {
+      type = lib.types.str;
+      internal = true;
+      readOnly = true;
+      default = "/run/forwarded-ports";
+      description = "The directory in the sandbox with the sockets of the forwarded ports.";
+    };
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      description = "All the commands: those of each agent, `agent-shell` and `agent-denials`.";
+
+      default = pkgs.buildEnv {
+        name = "agent-sandbox";
+        paths = commands ++ shellCommands ++ [ denials ];
+      };
+    };
+
+    claudeVscodeWrapper = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      readOnly = true;
+
+      description = ''
+        The program that the VS Code extension of Claude Code starts in place of its own
+        `claude` (its setting `claudeCode.claudeProcessWrapper`): Claude Code in the
+        sandbox. Null when Claude Code is not in `enabledAgents`.
+      '';
+
+      default =
+        if cfg.activeAgents ? claude && defaultClaudeEntry != null then lib.getExe claudeVscode else null;
+    };
+
+    readOnly = lib.mkOption {
+      type = lib.types.listOf homePaths.type;
+
+      description = ''
+        The paths of the user's home (`~/<path>`) that all agents read. Each agent adds
+        its own (`agents.<name>.readOnly`). Definitions add to the default list
+        (`readOnly` in sandbox-settings.nix). `lib.mkForce` replaces it. Do not give a
+        path that a program outside the sandbox runs code from (`~/.bashrc`,
+        `~/.local/bin`). Through it, the agent could run code outside the sandbox.
+      '';
+    };
+
+    homeHidden = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[^/~].*");
+
+      description = ''
+        The paths relative to the user's home that the home mode does not show:
+        credentials, keys, browser profiles, histories. Definitions add to the default
+        list (`homeHidden` in sandbox-settings.nix). `lib.mkForce` replaces it.
+      '';
+    };
+
+    activeAgents = lib.mkOption {
+      internal = true;
+      readOnly = true;
+      description = "The agents of `enabledAgents`, by name.";
+      default = lib.getAttrs (lib.unique cfg.enabledAgents) cfg.agents;
+    };
+  };
+
+  config.programs.agent-sandbox = {
+    inherit (sandboxSettings) readOnly homeHidden;
+
+    # The home mode write to the agent's home. A hidden path over it would hide the
+    # agent's own files.
+    assertions = map (path: {
+      assertion = !(lib.hasPrefix "${path}/" "${cfg.home}/");
+      message = "programs.agent-sandbox.homeHidden: ${path} hides the agents' home ${cfg.home}.";
+    }) homeHidden;
+  };
+}

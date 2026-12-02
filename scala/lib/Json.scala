@@ -1,0 +1,143 @@
+// JSON (upickle's ujson): reading text as JSON and a value nested in it, without
+// throwing, reading it as a type, and the user's home in place of `~` in a JSON value.
+package agentsandbox.lib
+
+import cats.syntax.all.*
+
+/** The name of a field of a JSON object. */
+object JsonKey extends TextNewtype
+type JsonKey = JsonKey.Type
+
+/** A relative path without `..`, as JSON has it: a string. */
+given upickle.default.ReadWriter[os.SubPath] = upickle.default.readwriter[String].bimap(_.toString, os.SubPath(_))
+
+/** The path to a value in a JSON value, as text: `mcpServers.metals.args[1]`. A key
+  * with other characters than letters, digits, `-` and `_` is in brackets, as JSON
+  * text: `projects["/home/a"]`.
+  */
+object JsonPath extends TextNewtype:
+  extension (path: JsonPath)
+    def /(key: String): JsonPath =
+      if key.matches("[A-Za-z0-9_-]+") then JsonPath(if path.unwrap.isEmpty then key else show"$path.$key")
+      else JsonPath(show"$path[${ujson.Str(key).render()}]")
+
+    def /(index: Int): JsonPath = JsonPath(show"$path[$index]")
+type JsonPath = JsonPath.Type
+
+/** A value in JSON that is not an object or an array (or one that is empty), with its
+  * path.
+  */
+final case class JsonLeaf(path: JsonPath, value: ujson.Value):
+  /** `<path> = <value as JSON>`. */
+  def line: String = show"$path = ${value.render()}"
+
+/** The parts of a JSON value that a check accepts: an allowlist. In JSON, `true` is
+  * `All`, and an object is `Fields`.
+  */
+enum JsonAllowed:
+  /** All of the value. */
+  case All
+
+  /** Of an object, only these fields, each with the parts of its value that the check
+    * accepts. The check does not accept the other fields, nor a value that is not an
+    * object.
+    *
+    * @param fields
+    *   The accepted fields. Empty: the check accepts no field.
+    */
+  case Fields(fields: Map[JsonKey, JsonAllowed])
+
+object JsonAllowed:
+  given upickle.default.Reader[JsonAllowed] = upickle.default.reader[ujson.Value].map(fromJson)
+
+  /** `true` as `All`, an object as `Fields`. Another value throws: the settings that
+    * Nix writes have no other value here.
+    */
+  private def fromJson(json: ujson.Value): JsonAllowed = json match
+    case ujson.True => All
+
+    case ujson.Obj(fields) =>
+      Fields(fields.toMap.map((key, value) => JsonKey(key) -> fromJson(value)))
+
+    case other => throw upickle.core.Abort(show"true or an object, not ${other.render()}")
+
+object Json:
+
+  /** The leaves (`leaves`) of `json` that `allowed` does not accept, each with its path
+    * after `at`. A field that is not in `allowed` gives all of its leaves, also a field
+    * that nobody knows of. Thus the check fails closed.
+    */
+  def leavesExcept(json: ujson.Value, allowed: JsonAllowed, at: JsonPath): Vector[JsonLeaf] = allowed match
+    case JsonAllowed.All => Vector.empty
+
+    case JsonAllowed.Fields(accepted) =>
+      json match
+        case ujson.Obj(fields) =>
+          fields.toVector.flatMap((key, value) =>
+            accepted.get(JsonKey(key)) match
+              case None => leaves(value, at / key)
+              case Some(inner) => leavesExcept(value, inner, at / key)
+          )
+
+        case other => leaves(other, at)
+
+  /** The values in `json` that are not objects or arrays, each with its path after
+    * `at`. An empty object or array is one value. Thus a large value shows as one line
+    * for each of its parts.
+    */
+  def leaves(json: ujson.Value, at: JsonPath): Vector[JsonLeaf] = json match
+    case ujson.Obj(fields) if fields.nonEmpty => fields.toVector.flatMap((key, value) => leaves(value, at / key))
+
+    case ujson.Arr(items) if items.nonEmpty => items.toVector.zipWithIndex.flatMap((value, i) => leaves(value, at / i))
+
+    case other => Vector(JsonLeaf(at, other))
+
+  /** The leaves (`leaves`) of the values at `keys` in `json`, outermost key first. The
+    * key `*` stands for each field of an object. Nothing where a key is missing.
+    */
+  def leavesAt(json: ujson.Value, keys: List[JsonKey], at: JsonPath = JsonPath("")): Vector[JsonLeaf] =
+    keys match
+      case Nil => leaves(json, at)
+
+      case key :: rest =>
+        json.objOpt.toVector.flatMap(fields =>
+          if key.unwrap == "*" then fields.toVector.flatMap((name, value) => leavesAt(value, rest, at / name))
+          else fields.get(key.unwrap).toVector.flatMap(value => leavesAt(value, rest, at / key.unwrap))
+        )
+
+  /** `text` as JSON, if it is. */
+  def read(text: String): Option[ujson.Value] = scala.util.Try(ujson.read(text)).toOption
+
+  /** `text` as JSON. If it is not JSON, fails with "<what>: not JSON: <its start>."
+    * `what` names the answer (the server, the request).
+    */
+  def parse(text: String, what: Noun): ScriptT[ujson.Value] =
+    read(text).toRight(msg"$what: not JSON: ${text.take(300)}.").orFail
+
+  /** `text` as an `A`. If it is not one, fails with "<what>: not <expected>: <why>."
+    * `what` names the text (a file), `expected` the value (`a list of files`).
+    */
+  def decode[A: upickle.default.Reader](text: String, what: Noun, expected: Noun): ScriptT[A] =
+    Either
+      .catchNonFatal(upickle.default.read[A](text))
+      .leftMap(e => msg"$what: not $expected: ${e.getMessage}.")
+      .orFail
+
+  /** `json` with `home` in place of `~`, at all depths. Only in the strings that are
+    * `~` or that start with `~/`, not in the keys of objects.
+    */
+  def inHome(json: ujson.Value, home: os.Path): ujson.Value = json match
+    case ujson.Str(text) if text == "~" || text.startsWith("~/") => ujson.Str(home.toString + text.drop(1))
+
+    case ujson.Arr(items) => ujson.Arr.from(items.map(inHome(_, home)))
+
+    case ujson.Obj(fields) => ujson.Obj.from(fields.map((key, value) => key -> inHome(value, home)))
+
+    case other => other
+
+extension (json: ujson.Value)
+  /** The value at `path` (object keys, outermost first), if every step is an object
+    * holding the next key.
+    */
+  def at(path: String*): Option[ujson.Value] =
+    path.foldLeft(Option(json))((value, key) => value.flatMap(_.objOpt).flatMap(_.get(key)))
