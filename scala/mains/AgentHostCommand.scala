@@ -30,20 +30,19 @@ import agentsandbox.lib.given
   * @param verbs
   *   when set, the agent's first argument must be one of these (systemctl's `status`).
   *   None: any first argument, or none.
-  * @param denied
-  *   the options that the agent cannot give, by their form:
-  *   - `--name`: also with a value (`--name=x`), and in an abbreviation that getopt
-  *     accepts (`--na`).
-  *   - `-c`: also in a group of short options (`-ac`).
-  *   - `-name`: an option of iproute2's form, also in an abbreviation (`-n`, `--na`).
+  * @param options
+  *   the options without a value that the agent can give, by their exact form (`--user`,
+  *   `-a`, `-br`). No getopt prefix abbreviations.
+  * @param valueOptions
+  *   the options with a value that the agent can give (`--output`, `-o`), by their exact
+  *   form. With `=value` or an attached short-option value (`-n50`), the value stays in
+  *   the same word. Otherwise, the next word is the value only when it does not start
+  *   with `-`.
   * @param positional
   *   whether the agent can give arguments that are not options (and not their values,
   *   and not the verb). ps reads such words as BSD options, and its `e` shows the
   *   environment of the processes. macOS's `log show` reads such a word as the path of
   *   a log archive.
-  * @param valueOptions
-  *   the options whose value is the next argument. Only for `positional` false: there,
-  *   the check allows that next argument.
   * @param endOfOptions
   *   how the program reads the agent's arguments after the verb.
   */
@@ -51,9 +50,9 @@ final case class Rule(
     program: Vector[os.Path],
     fixedArgs: Vector[CliWord],
     verbs: Option[Vector[CliWord]],
-    denied: Vector[CliWord],
-    positional: Boolean,
+    options: Vector[CliWord],
     valueOptions: Vector[CliWord],
+    positional: Boolean,
     endOfOptions: AfterVerb
 ) derives upickle.default.Reader:
 
@@ -138,46 +137,67 @@ object Main:
         case name +: args if name.nonEmpty => Right(Request(CommandName(name), args.map(CliWord(_))))
         case _ => Left(msg"The request has no command.")
 
-  /** Whether `rule`'s `denied` has `word`. See `Rule`. */
-  def isDenied(rule: Rule, word: CliWord): Boolean =
-    val w = word.unwrap
-    val name = w.takeWhile(_ != '=')
-    rule.denied.exists { option =>
-      val o = option.unwrap
-      if o.startsWith("--") then name.startsWith("--") && name.length >= 3 && o.startsWith(name)
-      else if o.length == 2 then w.startsWith("-") && !w.startsWith("--") && w.drop(1).contains(o(1))
-      // iproute2's form: one dash or two.
-      else
-        val single = if name.startsWith("--") then name.drop(1) else name
-        single.startsWith("-") && single.length >= 2 && o.startsWith(single)
-    }
+  /** Whether an allowed option consumes the next word as its value. */
+  enum ValueMode:
+    case NoValue, NextArg
+
+  /** Whether a short-option group (`-al`, `-n50`, `-eo`) uses only allowed options.
+    * Returns `Some(ValueMode.NextArg)` when the last option takes the next word as its
+    * value, `Some(ValueMode.NoValue)` when it does not (or the value is attached), and
+    * `None` when a letter is not allowed.
+    */
+  def checkShortGroup(rule: Rule, chars: List[Char]): Option[ValueMode] = chars match
+    case Nil => Some(ValueMode.NoValue)
+
+    case c :: rest =>
+      val flag = CliWord(show"-$c")
+      if rule.options.contains(flag) then checkShortGroup(rule, rest)
+      else if rule.valueOptions.contains(flag) then Some(if rest.isEmpty then ValueMode.NextArg else ValueMode.NoValue)
+      else None
+
+  /** Checks `args` after the verb against `rule`'s option allowlist and `positional`. */
+  def checkArgs(name: CommandName, rule: Rule, args: List[CliWord], mode: AfterVerb): Either[Message, Unit] =
+    args match
+      case Nil => Right(())
+
+      case word :: rest =>
+        val w = word.unwrap
+        if mode == AfterVerb.EndOfOptions then
+          if !rule.positional then Left(msg"$name: in the sandbox, $word is not allowed: give only options (with a dash).")
+          else Right(())
+        else if w == "--" then checkArgs(name, rule, rest, AfterVerb.EndOfOptions)
+        else if w.startsWith("-") && w != "-" then
+          val optName = w.takeWhile(_ != '=')
+          val hasEquals = w.contains('=')
+          val valueMode: Option[ValueMode] =
+            if !hasEquals && rule.options.contains(word) then Some(ValueMode.NoValue)
+            else if rule.valueOptions.contains(CliWord(optName)) then
+              Some(if hasEquals then ValueMode.NoValue else ValueMode.NextArg)
+            else if !w.startsWith("--") && !hasEquals then checkShortGroup(rule, w.drop(1).toList)
+            else None
+          valueMode match
+            case None => Left(msg"$name: the option $word is not allowed in the sandbox.")
+
+            case Some(takes) =>
+              // Never skip a word that starts with `-`: an option with an optional
+              // argument (such as `journalctl -b`) does not consume it, so the program
+              // would read that word as an option.
+              val nextRest =
+                if takes == ValueMode.NextArg && rest.headOption.exists(next => !next.unwrap.startsWith("-")) then rest.drop(1)
+                else rest
+              checkArgs(name, rule, nextRest, AfterVerb.AsGiven)
+        else if !rule.positional then Left(msg"$name: in the sandbox, $word is not allowed: give only options (with a dash).")
+        else checkArgs(name, rule, rest, AfterVerb.AsGiven)
 
   /** Whether `rule` allows `args`. */
   def check(name: CommandName, rule: Rule, args: Vector[CliWord]): Either[Message, Unit] =
     val verbOk = rule.verbs.forall(verbs => args.headOption.exists(verbs.contains))
-    args.find(isDenied(rule, _)) match
-      case Some(word) => Left(msg"$name: the option $word is not allowed in the sandbox.")
-      case None if !verbOk =>
-        val verbs = rule.verbs.toVector.flatten.map(_.unwrap).mkString(", ")
-        Left(msg"$name: in the sandbox, its first argument must be one of: $verbs.")
-      case None =>
-        positionals(rule, args.toList.drop(if rule.verbs.isDefined then 1 else 0)).headOption.filter(_ => !rule.positional) match
-          case Some(word) => Left(msg"$name: in the sandbox, $word is not allowed: give only options (with a dash).")
-          case None => Right(())
-
-  /** The words of `args` that are not options and not the value of an option. */
-  def positionals(rule: Rule, args: List[CliWord]): List[CliWord] = args match
-    case Nil => Nil
-    case word :: rest =>
-      val w = word.unwrap
-      if w.startsWith("-") && w != "-" && w != "--" then
-        // The value is the next word after `--name`, or after a group of short options
-        // that ends with a value option (`-eo`).
-        val takesValue =
-          rule.valueOptions.contains(word) ||
-            (!w.startsWith("--") && rule.valueOptions.exists(o => o.unwrap.length == 2 && w.last == o.unwrap(1)))
-        positionals(rule, if takesValue then rest.drop(1) else rest)
-      else word :: positionals(rule, rest)
+    if !verbOk then
+      val verbs = rule.verbs.toVector.flatten.map(_.unwrap).mkString(", ")
+      Left(msg"$name: in the sandbox, its first argument must be one of: $verbs.")
+    else
+      val rest = args.toList.drop(if rule.verbs.isDefined then 1 else 0)
+      checkArgs(name, rule, rest, rule.endOfOptions)
 
   /** Runs `program` (of `rule`) with `args`, with its output into a temporary file. */
   def run(config: Config, name: CommandName, program: os.Path, rule: Rule, args: Vector[CliWord]): IO[Answer] =

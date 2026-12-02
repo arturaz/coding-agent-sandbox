@@ -265,3 +265,40 @@ with subtest("each profile has its own sandbox home, unsandboxed config dir and 
     machine.succeed(as_alice("mkdir -p ~/.profiled-one ~/.profiled-two && echo s1 > ~/.profiled-one/creds.json && echo s2 > ~/.profiled-two/creds.json"))
     machine.fail(shell("grep -q s1 /home/alice/.profiled-one/creds.json", mode="home", cwd="~"))
     machine.fail(shell("grep -q s2 /home/alice/.profiled-two/creds.json", mode="home", cwd="~"))
+
+with subtest("the system mode allows only the listed host-command verbs and options"):
+    for cmd in [
+        "systemctl status multi-user.target --no-legend",
+        "systemctl list-units --type=service --state=running",
+        "journalctl -n 5 -u sshd.service",
+        "ps -eo pid,comm",
+        "ip -br addr",
+        "ss -tuln",
+        "df -h",
+        "findmnt -l",
+        "lsblk -l",
+        "free -h",
+        "uptime -p",
+    ]:
+        machine.succeed(shell(cmd, mode="system"))
+
+    for cmd in [
+        "systemctl status --host=localhost",
+        "systemctl status --ho=localhost",
+        "systemctl status -H localhost",
+        "systemctl status --machine=foo",
+        "systemctl status --root=/",
+        "systemctl show-environment",
+        "systemctl start sshd.service",
+        "journalctl --cursor-file=/tmp/c",
+        "journalctl --file=/etc/passwd",
+        "journalctl -b --cursor-file=/tmp/c",
+        "ip -b /etc/passwd",
+        "ip -batch /etc/passwd",
+        "ss --kill",
+        "findmnt --tab-file /etc/passwd",
+        "ps e",
+        "ps aux",
+    ]:
+        status, out = machine.execute(shell(cmd, mode="system"))
+        assert status == 126, f"expected 126 for `{cmd}`, got {status}: {out}"

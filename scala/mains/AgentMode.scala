@@ -142,7 +142,7 @@ final case class Capabilities(
       case SystemView.Hidden => Help("only the sandbox: its own processes, no D-Bus, no ssh agent.")
 
       case SystemView.Shown =>
-        Help("sees the services, the journal, the processes, the network and the disks. Changes nothing (only `systemctl suspend`, with `programs.agent-sandbox.allowSuspend`).")
+        Help("sees the services, the journal, the processes, the network and the disks. Changes nothing (only suspend, with `programs.agent-sandbox.allowSuspend`).")
 
     val filesHarm = files match
       case Files.Project =>

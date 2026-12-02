@@ -7,14 +7,15 @@
 # have different commands (`linux`, `darwin`). Review this file to see what such an
 # agent can do outside the sandbox.
 #
-# Each command runs as the user, without sudo. Thus a rule must refuse what the user can
-# do without root: start, stop or suspend through systemd and polkit (or launchd), read
-# or write a file (an option that names a file), show the environment of the user's
-# processes, connect to another machine. A rule refuses the options that it does not
-# know only when `positional` is false (ps, log).
+# Each command runs as the user, without sudo. Thus each rule uses allowlists: only the
+# listed verbs, options and value options can run. This blocks what the user can do
+# without root: start, stop or suspend through systemd and polkit (or launchd), read or
+# write a file (an option that names a file), show the environment of the user's
+# processes, or connect to another machine. A rule refuses positional arguments when
+# `positional` is false (ps, log, free, uptime).
 #
 # With `programs.agent-sandbox.allowSuspend`, every sandbox also gets `systemctl suspend`
-# (`programs.agent-sandbox.withSuspend`). A mode with `ssh` hosts (modes.nix) gets
+# on Linux or `pmset sleepnow` on macOS (`programs.agent-sandbox.withSuspend`). A mode with `ssh` hosts (modes.nix) gets
 # `ssh <host> <command>` (`programs.agent-sandbox.sshCommands`): this command changes
 # the host, thus such a mode has a higher danger. See docs/agent-sandbox.md.
 {
@@ -38,6 +39,8 @@ let
       "/usr/bin"
       "/bin"
     ];
+
+  optionName = types.strMatching "--?[A-Za-z0-9][A-Za-z0-9-]*";
 
   rule = types.submodule {
     options = {
@@ -68,14 +71,25 @@ let
         '';
       };
 
-      denied = lib.mkOption {
-        type = types.listOf (types.strMatching "-[A-Za-z]|--?[a-z][a-z-]+");
+      options = lib.mkOption {
+        type = types.listOf optionName;
         default = [ ];
 
         description = ''
-          The options that the agent cannot give: `--name` (also abbreviated, and with
-          `=value`), `-c` (also in a group, `-ac`), `-name` (iproute2's form, also
-          abbreviated).
+          The options without a value that the agent can give, by their exact form
+          (`--user`, `-a`, `-br`). No getopt prefix abbreviations.
+        '';
+      };
+
+      valueOptions = lib.mkOption {
+        type = types.listOf optionName;
+        default = [ ];
+
+        description = ''
+          The options with a value that the agent can give, by their exact form
+          (`--output`, `-o`). With `=value` or an attached short-option value (`-n50`),
+          the value stays in the same word. Otherwise, the next argument is the value
+          only when it does not start with `-`.
         '';
       };
 
@@ -83,12 +97,6 @@ let
         type = types.bool;
         default = true;
         description = "Whether the agent can give arguments that are not options.";
-      };
-
-      valueOptions = lib.mkOption {
-        type = types.listOf (types.strMatching "--?[A-Za-z][A-Za-z-]*");
-        default = [ ];
-        description = "With `positional` false: the options whose value is the next argument.";
       };
 
       endOfOptions = lib.mkOption {
@@ -104,23 +112,21 @@ let
     };
   };
 
-  # systemctl without its verbs: the parts of its rule that every sandbox shares.
+  # systemctl without its verbs or options: the parts that every sandbox shares.
   systemctl = {
     program = systemdPrograms "systemctl";
-    fixedArgs = [ "--no-pager" ];
 
-    # `--host` runs ssh, with the user's ssh agent. `--ignore-inhibitors`,
-    # `--check-inhibitors` and `--force` would suspend also when a program stops it (a
-    # download, a call).
-    denied = [
-      "--host"
-      "-H"
-      "--ignore-inhibitors"
-      "-i"
-      "--check-inhibitors"
-      "--force"
-      "-f"
+    fixedArgs = [
+      "--no-pager"
+      "--no-ask-password"
     ];
+  };
+
+  # pmset on macOS: only `sleepnow`, with `programs.agent-sandbox.allowSuspend`.
+  pmset = {
+    program = "/usr/bin/pmset";
+    verbs = [ "sleepnow" ];
+    positional = false;
   };
 
   # The ssh settings of a mode's `ssh` hosts (modes.nix), by the name that the agent
@@ -171,7 +177,8 @@ let
   linux = {
     systemctl = systemctl // {
       # Only the verbs that show. Not `start`, `stop`, `reboot`, ...: polkit lets the
-      # user of the active session do some of them without a password. `suspend` only
+      # user of the active session do some of them without a password. Not
+      # `show-environment`: with `--user`, it can show session tokens. `suspend` only
       # with `programs.agent-sandbox.allowSuspend`.
       verbs = [
         "status"
@@ -190,7 +197,44 @@ let
         "is-failed"
         "is-system-running"
         "get-default"
-        "show-environment"
+      ];
+
+      # Only read-only display and filter options. Not `--host`/`-H`, `--machine`/`-M`,
+      # `--root`, `--image`, `--capsule`, `--when`, `--ignore-inhibitors`,
+      # `--check-inhibitors` or `--force`.
+      options = [
+        "--user"
+        "--system"
+        "-a"
+        "--all"
+        "-l"
+        "--full"
+        "-q"
+        "--quiet"
+        "--no-legend"
+        "--failed"
+        "--plain"
+        "--value"
+        "--reverse"
+        "--before"
+        "--after"
+        "--with-dependencies"
+        "--show-types"
+        "-r"
+        "--recursive"
+      ];
+
+      valueOptions = [
+        "-t"
+        "--type"
+        "--state"
+        "-p"
+        "--property"
+        "-n"
+        "--lines"
+        "-o"
+        "--output"
+        "--json"
       ];
     };
 
@@ -198,28 +242,95 @@ let
       program = systemdPrograms "journalctl";
       fixedArgs = [ "--no-pager" ];
 
-      # The options that write: a file (`--cursor-file`), or the journal.
-      denied = [
-        "--cursor-file"
-        "--vacuum-size"
-        "--vacuum-files"
-        "--vacuum-time"
-        "--rotate"
-        "--flush"
-        "--sync"
-        "--relinquish-var"
-        "--smart-relinquish-var"
-        "--setup-keys"
-        "--update-catalog"
+      # Only read-only query and format options. Not options that write (`--cursor-file`,
+      # `--vacuum-*`, `--rotate`, `--flush`, `--sync`) or read arbitrary paths
+      # (`--file`, `--directory`, `--root`, `--image`, `--machine`).
+      options = [
+        "--user"
+        "--system"
+        "-k"
+        "--dmesg"
+        "--list-boots"
+        "-e"
+        "--pager-end"
+        "-r"
+        "--reverse"
+        "-x"
+        "--catalog"
+        "-q"
+        "--quiet"
+        "-a"
+        "--all"
+        "-l"
+        "--full"
+        "--no-full"
+        "--no-hostname"
+        "--utc"
+        "-N"
+        "--fields"
+        "--disk-usage"
+        "-f"
+        "--follow"
+      ];
+
+      valueOptions = [
+        "-u"
+        "--unit"
+        "--user-unit"
+        "-t"
+        "--identifier"
+        "-p"
+        "--priority"
+        "-g"
+        "--grep"
+        "--case-sensitive"
+        "-b"
+        "--boot"
+        "-n"
+        "--lines"
+        "-o"
+        "--output"
+        "--output-fields"
+        "-S"
+        "--since"
+        "-U"
+        "--until"
+        "--facility"
+        "-F"
+        "--field"
+        "--invocation"
       ];
     };
 
-    # Only the UNIX and GNU options (with a dash): a word without a dash is a BSD
+    # Only the listed UNIX and GNU options (with a dash): a word without a dash is a BSD
     # option, and the BSD option `e` shows the environment of the processes, which can
     # have tokens.
     ps = {
       program = lib.getExe' pkgs.procps "ps";
       positional = false;
+
+      options = [
+        "-e"
+        "-A"
+        "-a"
+        "-d"
+        "-N"
+        "-f"
+        "-F"
+        "-l"
+        "-H"
+        "-w"
+        "-L"
+        "-T"
+        "-m"
+        "-y"
+        "--forest"
+        "--no-headers"
+        "--headers"
+        "--cumulative"
+        "--deselect"
+        "--wide"
+      ];
 
       valueOptions = [
         "-o"
@@ -251,42 +362,318 @@ let
       ];
     };
 
-    # The changes need root. `-batch` reads commands from a file, and its errors would
-    # show the lines of that file.
+    # The changes need root. Only display and family options: not `-b`/`-batch`, which
+    # reads commands from a file and shows its lines in errors.
     ip = {
       program = lib.getExe' pkgs.iproute2 "ip";
-      denied = [ "-batch" ];
+
+      options = [
+        "-4"
+        "-6"
+        "-0"
+        "-j"
+        "-json"
+        "--json"
+        "-p"
+        "-pretty"
+        "--pretty"
+        "-s"
+        "-stats"
+        "-statistics"
+        "--stats"
+        "--statistics"
+        "-d"
+        "-details"
+        "--details"
+        "-o"
+        "-oneline"
+        "--oneline"
+        "-r"
+        "-resolve"
+        "--resolve"
+        "-br"
+        "-brief"
+        "--brief"
+        "-h"
+        "-human"
+        "-human-readable"
+        "--human"
+        "--human-readable"
+        "-iec"
+        "--iec"
+        "-V"
+        "-Version"
+        "--Version"
+      ];
+
+      valueOptions = [
+        "-f"
+        "-family"
+        "--family"
+        "-c"
+        "-color"
+        "--color"
+      ];
     };
 
-    # `--filter` reads a file, `--diag` writes one, `--kill` closes sockets.
+    # Only display and protocol options: not `--filter`/`-F` (reads a file),
+    # `--diag`/`-D` (writes a file) or `--kill`/`-K` (closes sockets).
     ss = {
       program = lib.getExe' pkgs.iproute2 "ss";
 
-      denied = [
-        "--filter"
-        "-F"
-        "--diag"
-        "-D"
-        "--kill"
-        "-K"
+      options = [
+        "-n"
+        "--numeric"
+        "-r"
+        "--resolve"
+        "-a"
+        "--all"
+        "-l"
+        "--listening"
+        "-o"
+        "--options"
+        "-e"
+        "--extended"
+        "-m"
+        "--memory"
+        "-p"
+        "--processes"
+        "-T"
+        "--threads"
+        "-i"
+        "--info"
+        "-s"
+        "--summary"
+        "-4"
+        "--ipv4"
+        "-6"
+        "--ipv6"
+        "-0"
+        "--packet"
+        "-t"
+        "--tcp"
+        "-u"
+        "--udp"
+        "-d"
+        "--dccp"
+        "-w"
+        "--raw"
+        "-x"
+        "--unix"
+        "-S"
+        "--sctp"
+        "-H"
+        "--no-header"
+        "-O"
+        "--oneline"
       ];
     };
 
-    df.program = lib.getExe' pkgs.coreutils "df";
+    df = {
+      program = lib.getExe' pkgs.coreutils "df";
 
-    # `--tab-file` reads a file.
+      options = [
+        "-a"
+        "--all"
+        "-h"
+        "--human-readable"
+        "-H"
+        "--si"
+        "-i"
+        "--inodes"
+        "-k"
+        "-l"
+        "--local"
+        "-P"
+        "--portability"
+        "-T"
+        "--print-type"
+        "--total"
+      ];
+
+      valueOptions = [
+        "-B"
+        "--block-size"
+        "-t"
+        "--type"
+        "-x"
+        "--exclude-type"
+        "--output"
+      ];
+    };
+
+    # Only query and format options: not `--tab-file`/`-F`, which reads a file.
     findmnt = {
       program = lib.getExe' pkgs.util-linux "findmnt";
 
-      denied = [
-        "--tab-file"
-        "-F"
+      options = [
+        "-a"
+        "--ascii"
+        "-A"
+        "--all"
+        "-b"
+        "--bytes"
+        "-c"
+        "--canonicalize"
+        "-D"
+        "--df"
+        "-e"
+        "--evaluate"
+        "-f"
+        "--first-only"
+        "-i"
+        "--invert"
+        "-J"
+        "--json"
+        "-k"
+        "--kernel"
+        "-l"
+        "--list"
+        "-m"
+        "--mtab"
+        "-n"
+        "--noheadings"
+        "-P"
+        "--pairs"
+        "-r"
+        "--raw"
+        "-R"
+        "--submounts"
+        "-s"
+        "--fstab"
+        "-u"
+        "--notruncate"
+        "--output-all"
+        "--tree"
+        "--real"
+        "--pseudo"
+      ];
+
+      valueOptions = [
+        "-d"
+        "--direction"
+        "-o"
+        "--output"
+        "-S"
+        "--source"
+        "-T"
+        "--target"
+        "-t"
+        "--types"
       ];
     };
 
-    lsblk.program = lib.getExe' pkgs.util-linux "lsblk";
-    free.program = lib.getExe' pkgs.procps "free";
-    uptime.program = lib.getExe' pkgs.procps "uptime";
+    lsblk = {
+      program = lib.getExe' pkgs.util-linux "lsblk";
+
+      options = [
+        "-a"
+        "--all"
+        "-b"
+        "--bytes"
+        "-d"
+        "--nodeps"
+        "-D"
+        "--discard"
+        "-f"
+        "--fs"
+        "-i"
+        "--ascii"
+        "-J"
+        "--json"
+        "-l"
+        "--list"
+        "-m"
+        "--perms"
+        "-M"
+        "--merge"
+        "-n"
+        "--noheadings"
+        "-O"
+        "--output-all"
+        "-p"
+        "--paths"
+        "-P"
+        "--pairs"
+        "-r"
+        "--raw"
+        "-S"
+        "--scsi"
+        "-s"
+        "--inverse"
+        "-t"
+        "--topology"
+        "-z"
+        "--zoned"
+      ];
+
+      valueOptions = [
+        "-e"
+        "--exclude"
+        "-I"
+        "--include"
+        "-o"
+        "--output"
+        "-T"
+        "--tree"
+        "-x"
+        "--sort"
+      ];
+    };
+
+    free = {
+      program = lib.getExe' pkgs.procps "free";
+      positional = false;
+
+      options = [
+        "-b"
+        "--bytes"
+        "-k"
+        "--kibi"
+        "-m"
+        "--mebi"
+        "-g"
+        "--gibi"
+        "--tebi"
+        "--pebi"
+        "--kilo"
+        "--mega"
+        "--giga"
+        "--tera"
+        "--peta"
+        "-h"
+        "--human"
+        "--si"
+        "-l"
+        "--lohi"
+        "-t"
+        "--total"
+        "-w"
+        "--wide"
+        "-v"
+        "--committed"
+        "-L"
+        "--line"
+      ];
+    };
+
+    uptime = {
+      program = lib.getExe' pkgs.procps "uptime";
+      positional = false;
+
+      options = [
+        "-p"
+        "--pretty"
+        "-s"
+        "--since"
+        "-r"
+        "--raw"
+        "-c"
+        "--container"
+        "-V"
+        "--version"
+      ];
+    };
   };
 
   # The commands of macOS: the system's own programs, because they match the running
@@ -312,9 +699,9 @@ let
       ];
     };
 
-    # The unified log. Not `collect` (it writes a file), `config` or `erase`. Only
-    # options (with a dash): a word without a dash is the path of a log archive, and
-    # `--archive` names one too.
+    # The unified log. Not `collect` (it writes a file), `config` or `erase`. Only the
+    # listed options: a word without a dash, `--archive` and `--file` name a log
+    # archive.
     log = {
       program = "/usr/bin/log";
 
@@ -324,12 +711,22 @@ let
         "stats"
       ];
 
-      denied = [
-        "--archive"
-        "--file"
-      ];
-
       positional = false;
+
+      options = [
+        "--info"
+        "--debug"
+        "--signpost"
+        "--backtrace"
+        "--source"
+        "--loss"
+        "--no-info"
+        "--no-debug"
+        "--no-signpost"
+        "--no-backtrace"
+        "--no-source"
+        "--no-loss"
+      ];
 
       valueOptions = [
         "--predicate"
@@ -348,13 +745,33 @@ let
       ];
     };
 
-    # Only options (with a dash), and not `-E`: it shows the environment of the
-    # processes, which can have tokens. macOS's ps also reads a word without a dash
-    # as options (`ps aux`), thus also `positional` is false.
+    # Only the listed options (with a dash), and not `-e` or `-E`: both show the
+    # environment of the processes, which can have tokens. macOS's ps also reads a word
+    # without a dash as options (`ps aux`), thus `positional` is false.
     ps = {
       program = "/bin/ps";
-      denied = [ "-E" ];
       positional = false;
+
+      options = [
+        "-a"
+        "-A"
+        "-c"
+        "-d"
+        "-f"
+        "-h"
+        "-j"
+        "-l"
+        "-L"
+        "-M"
+        "-m"
+        "-r"
+        "-S"
+        "-T"
+        "-v"
+        "-w"
+        "-x"
+        "-X"
+      ];
 
       valueOptions = [
         "-o"
@@ -370,12 +787,88 @@ let
 
     # The open files and the sockets of the user's processes (`lsof -iTCP
     # -sTCP:LISTEN`), as ss on Linux.
-    lsof.program = "/usr/sbin/lsof";
+    lsof = {
+      program = "/usr/sbin/lsof";
+
+      options = [
+        "-n"
+        "-P"
+        "-l"
+        "-t"
+        "-a"
+        "-w"
+      ];
+
+      valueOptions = [
+        "-i"
+        "-s"
+        "-p"
+        "-u"
+        "-c"
+        "-d"
+        "-F"
+      ];
+    };
 
     # The changes need root.
-    ifconfig.program = "/sbin/ifconfig";
-    netstat.program = "/usr/sbin/netstat";
-    df.program = "/bin/df";
+    ifconfig = {
+      program = "/sbin/ifconfig";
+
+      options = [
+        "-a"
+        "-l"
+        "-u"
+        "-d"
+        "-v"
+        "-L"
+        "-m"
+      ];
+    };
+
+    netstat = {
+      program = "/usr/sbin/netstat";
+
+      options = [
+        "-a"
+        "-n"
+        "-r"
+        "-i"
+        "-b"
+        "-l"
+        "-s"
+        "-v"
+        "-W"
+        "-L"
+        "-m"
+      ];
+
+      valueOptions = [
+        "-f"
+        "-p"
+        "-I"
+      ];
+    };
+
+    df = {
+      program = "/bin/df";
+
+      options = [
+        "-a"
+        "-b"
+        "-g"
+        "-H"
+        "-h"
+        "-i"
+        "-k"
+        "-l"
+        "-m"
+        "-n"
+        "-P"
+        "-Y"
+      ];
+
+      valueOptions = [ "-T" ];
+    };
 
     # Only the verbs that show. The others change disks, and the user can do some of
     # them without a password (`unmount`, `eject`).
@@ -386,11 +879,35 @@ let
         "list"
         "info"
       ];
+
+      options = [
+        "-plist"
+        "-all"
+      ];
     };
 
-    vm_stat.program = "/usr/bin/vm_stat";
-    uptime.program = "/usr/bin/uptime";
-    sw_vers.program = "/usr/bin/sw_vers";
+    vm_stat = {
+      program = "/usr/bin/vm_stat";
+      positional = false;
+      options = [ "-a" ];
+    };
+
+    uptime = {
+      program = "/usr/bin/uptime";
+      positional = false;
+    };
+
+    sw_vers = {
+      program = "/usr/bin/sw_vers";
+      positional = false;
+
+      options = [
+        "-productName"
+        "-productVersion"
+        "-productVersionExtra"
+        "-buildVersion"
+      ];
+    };
   };
 in
 {
@@ -399,9 +916,10 @@ in
     default = false;
 
     description = ''
-      Whether an agent in the sandbox can suspend the machine (`systemctl suspend`, run
-      outside the sandbox by agent-host-command). Then you can give it work, and tell
-      it to suspend the machine at the end.
+      Whether an agent in the sandbox can suspend the machine (`systemctl suspend` on
+      Linux or `pmset sleepnow` on macOS, run outside the sandbox by
+      agent-host-command). Then you can give it work, and tell it to suspend the machine
+      at the end.
     '';
   };
 
@@ -411,24 +929,32 @@ in
     readOnly = true;
 
     description = ''
-      The commands of a sandbox (by name) with `systemctl suspend` too, if
-      `programs.agent-sandbox.allowSuspend`.
+      The commands of a sandbox (by name) with `systemctl suspend` (Linux) or `pmset
+      sleepnow` (macOS) too, if `programs.agent-sandbox.allowSuspend`.
     '';
 
     default =
       commands:
-      let
-        verbs = (commands.systemctl or { }).verbs or [ ];
-      in
-      if config.programs.agent-sandbox.allowSuspend then
+      if !config.programs.agent-sandbox.allowSuspend then
+        commands
+      else if isDarwin then
+        commands // { inherit pmset; }
+      else
         commands
         // {
-          systemctl = systemctl // {
-            verbs = verbs ++ [ "suspend" ];
-          };
-        }
-      else
-        commands;
+          systemctl =
+            if commands ? systemctl then
+              commands.systemctl
+              // {
+                verbs = commands.systemctl.verbs ++ [ "suspend" ];
+              }
+            else
+              systemctl
+              // {
+                verbs = [ "suspend" ];
+                positional = false;
+              };
+        };
   };
 
   options.programs.agent-sandbox.sshCommands = lib.mkOption {
@@ -472,11 +998,4 @@ in
     description = "The commands of the system mode, by the name that the agent types.";
     default = if isDarwin then darwin else linux;
   };
-
-  config.programs.agent-sandbox.assertions = [
-    {
-      assertion = !(isDarwin && config.programs.agent-sandbox.allowSuspend);
-      message = "programs.agent-sandbox.allowSuspend: macOS has no systemctl suspend.";
-    }
-  ];
 }

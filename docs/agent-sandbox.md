@@ -384,20 +384,24 @@ command only if the command's rule in `host-commands.nix` allows the arguments, 
 sends back the output and the exit status. Exit status 126 means that it refused the
 command, and the output says why.
 
-The rules let the agent see the system, but not change it:
+The rules use allowlists so the agent sees the system, but does not change it:
 
-- `systemctl` only with the verbs that show (`status`, `show`, `cat`, `list-units`,
-  ...). Not `start`, `stop`, `restart`, `suspend` or `reboot`: polkit lets you do some
-  of them without a password, and thus the agent could too. On macOS, the same rule
-  applies to `launchctl` (`print`, `list`, ..., but not `kickstart`, `bootout` or
+- Each rule lists the exact options (`options`, `valueOptions`) that the agent can
+  give. Every other option fails, including getopt abbreviations, options that read or
+  write a file (`journalctl --cursor-file`, `journalctl --file`, `ip -batch`,
+  `findmnt --tab-file`), and options that connect to another machine or container
+  (`systemctl --host`, `systemctl --machine`).
+- `systemctl` runs only with the verbs that show (`status`, `show`, `cat`,
+  `list-units`, ...). Not `start`, `stop`, `restart`, `suspend` or `reboot`: polkit
+  lets you do some of them without a password, and thus the agent could too. Not
+  `show-environment`: with `--user`, it can show session tokens. On macOS, the same
+  rule applies to `launchctl` (`print`, `list`, ..., but not `kickstart`, `bootout` or
   `kill`) and to `diskutil` (`list` and `info`, but not `unmount` or `eject`).
-- No option that reads or writes a file (`journalctl --cursor-file`, `ip -batch`), or
-  that connects to another machine (`systemctl --host`).
-- `ps` only with options (with a dash). Its BSD option `e` shows the environment of
-  your processes, which can have tokens. On macOS, `ps` also refuses `-E`, which
-  does the same.
-- On macOS, `log` only with `show`, `stream` and `stats`, and only with options: a
-  word without a dash, and `--archive`, name a log archive file.
+- `ps` accepts only the listed options (with a dash). Its BSD option `e` shows the
+  environment of your processes, which can have tokens. On macOS, `ps` omits `-e` and
+  `-E`, which do the same.
+- On macOS, `log` runs only with `show`, `stream` and `stats`, and only with the
+  listed options: a word without a dash, `--archive` and `--file` name a log archive.
 
 A command runs for at most `hostCommandTimeout` (`nix/module/sandbox.nix`), and
 the agent gets at most `outputLimit` bytes of its output. Thus `journalctl -f` stops
@@ -405,10 +409,11 @@ after that time. To change the system, the agent tells you the command, and you 
 (for example, with `! sudo ...` in Claude Code).
 
 With `programs.agent-sandbox.allowSuspend`, each sandbox (also
-`claude` and the open-network mode) gets `systemctl suspend` in the same way.
-Give the agent work, and tell it to run `systemctl suspend` at the end. It cannot
-ignore a program that stops the suspend (`--ignore-inhibitors`). It gets no other
-verb of `systemctl`, except in the system mode.
+`claude` and the open-network mode) gets `systemctl suspend` on Linux or `pmset
+sleepnow` on macOS in the same way. Give the agent work, and tell it to run that
+command at the end. Outside the system mode, `systemctl` accepts only bare `suspend`,
+with no options and no other arguments. It cannot ignore a program that stops the
+suspend (`--ignore-inhibitors`).
 
 The output of a system command is text from outside the project (log lines, the
 names of processes). A prompt injection in it can tell the agent to do things. In
@@ -848,8 +853,8 @@ The differences from Linux:
   `network.nix`) lets the agent use only files with that script's name there.
 - **The system.** The system mode runs the commands of macOS (`darwin` in
   `nix/module/host-commands.nix`): `launchctl`, `log`, `ps`, `lsof`,
-  `netstat`, `ifconfig`, `df`, `diskutil`, `vm_stat`, `uptime`, `sw_vers`. There is no
-  `programs.agent-sandbox.allowSuspend`, because macOS has no `systemctl suspend`.
+  `netstat`, `ifconfig`, `df`, `diskutil`, `vm_stat`, `uptime`, `sw_vers`. With
+  `programs.agent-sandbox.allowSuspend`, each sandbox also gets `pmset sleepnow`.
 
 macOS has many system services, and nono's documents do not say what each Seatbelt
 rule gives. Before you trust the sandbox on a Mac, do the checks in

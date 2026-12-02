@@ -338,7 +338,8 @@ let
   # The agent in the sandbox. With `openNetwork`, it reaches all of the network, also
   # in nono (network.nix). With `hostCommands` (an attrset of the rules of
   # host-commands.nix), it runs these commands outside the sandbox. With
-  # `programs.agent-sandbox.allowSuspend`, also `systemctl suspend`. With `homeMode`, it reads
+  # `programs.agent-sandbox.allowSuspend`, also `systemctl suspend` (Linux) or `pmset
+  # sleepnow` (macOS). With `homeMode`, it reads
   # the user's home in place of a project, and reaches only `homeDomains`. `parts`
   # reads the other arguments.
   #
