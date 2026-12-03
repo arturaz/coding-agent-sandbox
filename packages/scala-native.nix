@@ -1,4 +1,4 @@
-# Builds a Scala Native program of scala-cli (a project.scala and source directories),
+# Builds a Scala Native program of scala-cli (project files and source directories),
 # each script a subcommand of it. Used by packages/agent-sandbox.nix (and by programs
 # of other repositories that use this library).
 #
@@ -21,8 +21,10 @@
 {
   # The program's name: its binary, bin/<name>.
   name,
-  # The directory of project.scala.
+  # The directory of the project.
   root,
+  # The files (relative to `root`) that hold `//> using` directives.
+  projectFiles ? [ "project.scala" ],
   # The directories of the sources, relative to `root`.
   dirs,
   depsHash,
@@ -44,7 +46,7 @@ let
     inherit root;
 
     fileset = lib.fileset.unions (
-      [ (root + "/project.scala") ]
+      map (file: root + "/${file}") projectFiles
       ++ map (dir: lib.fileset.fileFilter (file: file.hasExt "scala") (root + "/${dir}")) dirs
     );
   };
@@ -61,31 +63,29 @@ let
   # started. macOS's linker does not know the option.
   linking = lib.optionalString stdenv.hostPlatform.isLinux "--native-linking -Wl,-z,noexecstack";
 
-  # The `using exclude` directives of project.scala go out first. They are for a build
-  # of the whole checkout (an editor, `scala-cli compile .`). The source here has only
-  # the files of `dirs`, thus they exclude nothing. And scala-cli refuses them here: it
-  # takes a directory as the project only when its owner is the owner of the home
-  # directory, and the build user's home (on macOS) is not its own.
   scalaCli = ''
-    sed -i '/^\/\/> using exclude /d' project.scala
     export HOME=$TMPDIR/home
     export SCALA_CLI_HOME=$HOME/scala-cli
     export COURSIER_ARCHIVE_CACHE=$HOME/coursier-archives
     export COURSIER_CONFIG_DIR=$HOME/coursier-config
     scala-cli --power package --server=false --java-home ${jdk} \
-      --suppress-outdated-dependency-warning ${linking} \
-      project.scala ${lib.escapeShellArgs dirs} -o ${lib.escapeShellArg name} -f'';
+      --suppress-outdated-dependency-warning \
+      --suppress-directives-in-multiple-files-warning ${linking} \
+      ${lib.escapeShellArgs projectFiles} ${lib.escapeShellArgs dirs} -o ${lib.escapeShellArg name} -f'';
 
-  # project.scala's directives (dependencies, versions, platform), in the name of
+  # Every project file's directives (dependencies, versions, platform), in the name of
   # `deps`. Nix uses a fixed-output derivation's output again while its name and hash
   # stay the same. Without this, a changed dependency would build against the old
   # download (and fail offline) instead of failing with a hash mismatch.
   directives = builtins.substring 0 16 (
     builtins.hashString "sha256" (
       lib.concatStringsSep "\n" (
-        lib.filter (lib.hasPrefix "//> using") (
-          lib.splitString "\n" (builtins.readFile (root + "/project.scala"))
-        )
+        lib.concatMap (
+          file:
+          lib.filter (lib.hasPrefix "//> using") (
+            lib.splitString "\n" (builtins.readFile (root + "/${file}"))
+          )
+        ) projectFiles
       )
     )
   );
@@ -128,6 +128,7 @@ in
 assert checkArgs "scala-native.nix" {
   name = check.matching "a word of letters, digits and -" "[a-z0-9-]+";
   root = check.matching "a path" "/.*";
+  projectFiles = check.listOf (check.matching "a relative path" "[^/].*");
   dirs = check.listOf (check.matching "a relative path" "[^/].*");
   depsHash = check.matching "an SRI hash" "sha256-.+";
   description = check.text;
