@@ -109,11 +109,24 @@ proxy() {
     return 0
   fi
 
-  # The JDK's CAs: of the JDK that keytool is from.
-  local jdk
+  # The JDK's CAs: from the JDK that keytool belongs to. When keytool is a wrapper
+  # (for example alternatives on Linux, or the stub on macOS), ask java for java.home.
+  local jdk cacerts=""
   jdk=$(dirname "$(dirname "$(realpath "$keytool")")")
+  if [[ -f $jdk/lib/security/cacerts ]]; then
+    cacerts="$jdk/lib/security/cacerts"
+  elif command -v java >/dev/null 2>&1; then
+    jdk=$(java -XshowSettings:properties -version 2>&1 | awk '!found && /^[[:space:]]*java\.home = / { sub(/^[[:space:]]*java\.home = /, ""); print; found = 1 }') || jdk=""
+    if [[ -n $jdk && -f $jdk/lib/security/cacerts ]]; then
+      cacerts="$jdk/lib/security/cacerts"
+    fi
+  fi
+  if [[ -z $cacerts ]]; then
+    no_network "Found no cacerts of the JDK."
+    return 0
+  fi
   local truststore="$dir/truststore.p12"
-  cp "$jdk/lib/security/cacerts" "$truststore" || return 1
+  cp "$cacerts" "$truststore" || return 1
   chmod 600 "$truststore" || return 1
 
   # keytool writes "Certificate was added" on stderr: only its error goes to the terminal.
