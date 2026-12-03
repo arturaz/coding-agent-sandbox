@@ -16,6 +16,12 @@ out.
   [nono](https://github.com/nolabs-ai/nono) inside it lets the agent reach only the
   listed domains.
 - **macOS:** nono with Seatbelt, the sandbox of macOS, does both.
+- **Windows:** not tested. In WSL2, the Linux sandbox can work, because WSL2 has a
+  Linux kernel. Before you use it, do these checks:
+  - Make sure that `/sys/kernel/security/lsm` has `landlock`. nono needs Landlock.
+  - Make sure that the agent cannot start a Windows program (an `.exe`). A Windows
+    program runs outside the sandbox.
+  - Keep the project in the file system of WSL, not in `/mnt/c`.
 
 ## The commands
 
