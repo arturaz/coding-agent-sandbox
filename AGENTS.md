@@ -73,6 +73,9 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   (`scala/lib/Semantic.scala`: `TextNewtype`/`IntNewtype`), a library's own type, or an
   enum for a mode. Raw values only at a boundary (a library's signature, a parser's
   input), wrapped or unwrapped there. Immutable, no `var`s, effects in `IO`.
+- Always use exhaustive pattern matching on enums and sealed traits. Do not compare
+  values with `==` or use a wildcard `case _ =>` on a closed type. When you add a new
+  case, the compiler catches every place that needs an update.
 - Values that go together are a case class with named fields, not a tuple: no nested
   tuples (`(A, (B, C))`), no `_1`/`_2`. A tuple is only a short-lived pair that the
   next line takes apart (`val (a, b) = ...`).
