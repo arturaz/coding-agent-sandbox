@@ -598,9 +598,12 @@ let
 
                 settings = {
                   inherit name;
+                  instance = agentName;
                   dialog = lib.getExe cfg.approvals.dialog;
                   pathEditor = lib.getExe cfg.approvals.pathEditor;
-                  inherit (cfg.approvals) timeout remembered;
+                  inherit (cfg.approvals) timeout;
+                  rules = cfg.approvals.ruleLists.${agentName} or [ ];
+                  saved = "${cfg.approvals.saved}/${agentName}";
                 };
               });
 
@@ -971,7 +974,7 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       readOnly = true;
-      description = "All the commands: those of each agent, `agent-shell`, `agent-denials` and `agent-summarize`.";
+      description = "All the commands: those of each agent, `agent-shell`, `agent-denials`, `agent-approvals` and `agent-summarize`.";
 
       default = pkgs.buildEnv {
         name = "agent-sandbox";
@@ -979,6 +982,7 @@ in
           commands
           ++ shellCommands
           ++ [ denials ]
+          ++ lib.optional (cfg.approvals.command != null) cfg.approvals.command
           ++ lib.optional (cfg.summarize.command != null) cfg.summarize.command;
       };
     };

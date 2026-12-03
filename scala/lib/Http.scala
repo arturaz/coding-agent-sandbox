@@ -18,14 +18,15 @@ object PathPattern extends TextNewtype:
   val all: PathPattern = PathPattern("/**")
 
   /** `text` as a pattern, or why it is not one. nono's patterns are globs. This
-    * accepts only `*` and `**` of them, and refuses the other glob characters.
+    * accepts only `*` and `**` of them, and refuses the other glob characters. The Nix
+    * option `approvals.rules` has the same check (`pathPattern` in approvals.nix).
     */
   def parse(text: String): Either[Message, PathPattern] =
     val trimmed = text.trim
     val segments = trimmed.split('/').toVector.drop(1)
     if !trimmed.startsWith("/") then Left(msg"A path starts with /.")
     else if trimmed.exists(c => c.isWhitespace || c.isControl) then Left(msg"A path has no spaces.")
-    else if trimmed.exists(c => "?#[]{}\\".contains(c)) then Left(msg"A path has only `*` and `**` as wildcards, no ?, #, [, ], {, } or backslash.")
+    else if trimmed.exists(c => "?#[]{}\"\\".contains(c)) then Left(msg"A path has only `*` and `**` as wildcards, no ?, #, [, ], {, }, quote or backslash.")
     else if segments.exists(s => s.contains("**") && s != "**") then Left(msg"`**` is a whole segment: /a/**/b, not /a**.")
     else Right(PathPattern(trimmed))
 

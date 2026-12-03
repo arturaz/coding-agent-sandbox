@@ -59,6 +59,27 @@ let
       programs.agent-sandbox.domains."Not_A_Domain" = access.readOnly;
     };
 
+    "an approval rule for an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.approvals.rules.not-an-agent."example.com:443".allow = [ { } ];
+    };
+
+    "an approval rule without a port" = withAllAgents {
+      programs.agent-sandbox.approvals.rules.claude."example.com".allow = [ { } ];
+    };
+
+    "an approval rule with a path and no method" = withAllAgents {
+      programs.agent-sandbox.approvals.rules.claude."example.com:443".allow = [ { path = "/v1/**"; } ];
+    };
+
+    "an approval rule with ** in a segment" = withAllAgents {
+      programs.agent-sandbox.approvals.rules.claude."example.com:443".deny = [
+        {
+          method = "GET";
+          path = "/v1**";
+        }
+      ];
+    };
+
     "a TCP server without a valid port" = withAllAgents {
       programs.agent-sandbox.tcp."db:99999" = { };
     };

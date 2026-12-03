@@ -270,10 +270,11 @@ The answers:
   asks again.
 - **Deny for this session**: all requests of the same scope fail, until the agent
   stops.
-- **Always deny**: the same, also in all later sessions of all agents and projects.
+- **Always deny**: the same, also in all later sessions of this agent and profile, in
+  all projects.
 - **Allow for this session**: all requests of the same scope, until the agent stops.
-- **Always allow**: the same, also in all later sessions of all agents and projects.
-  For an HTTPS request, a second window asks for the paths that the answer covers. It
+- **Always allow**: the same, also in all later sessions of this agent and profile, in
+  all projects. For an HTTPS request, a second window asks for the paths that the answer covers. It
   starts with the path of the request, without the query. `*` is any text in one
   segment, `**` is zero or more segments: `/v1/**` covers `/v1` and all paths under
   it, `/v1/*.json` covers `/v1/a.json`. The pattern must match the request. Cancel
@@ -284,31 +285,6 @@ On macOS, the dialog is a window of osascript with a list of the answers. On Lin
 it is a notification with buttons (notify-send). Its text is escaped, because some
 notification servers show HTML in it. Without a notification server, it denies.
 Without an answer in `approvals.timeout` seconds, the proxy denies the request.
-
-The answers "always" go into the file `approvals.remembered`
-(`~/.local/state/agent-sandbox/approvals`), outside the sandbox. It is a file of this
-user on this machine: other machines do not get it, and it is not in the Nix settings.
-One line for each answer:
-
-```
-allow example.com:443 GET /v1/**
-deny example.com:443 POST
-deny example.com:8443
-```
-
-The first line covers the `GET` requests to the paths of its pattern, the second all
-`POST` requests, the third all requests and connections to the port. The last line
-that applies wins. You can change the file with an editor. To forget an answer,
-remove its lines: the next session asks again.
-
-nono applies an answer for the session to all paths of the method. Thus for a line
-with a pattern (not `/**`), agent-approve allows only the request, and nono asks it
-again for the next request. agent-approve then reads the file, and the dialog does
-not show.
-
-To keep a domain on all machines, add it to `programs.agent-sandbox.domains`, with
-request rules of the same form (`method`, `path`). Then it is listed: a request
-that its rules do not allow fails, without a dialog.
 
 The domains that the settings list keep their own request rules, or their tunnel
 without rules: they never ask. This needs a patch of nono
@@ -331,6 +307,63 @@ The home mode, the install sandbox and the open-network mode do not ask. agent-a
 listens on a socket of each session, in a directory that the agent cannot write
 (`Approval` in `scala/mains/AgentSandbox.scala`). On Linux, the agent can connect to
 the socket: then it can show a dialog, but the answer grants nothing.
+
+#### Rules
+
+Before the dialog, agent-approve applies the rules of the agent and profile
+(`claude`, `claude-work`, `agent-shell`). They come from two places, with the same
+form:
+
+- The Nix settings: `programs.agent-sandbox.approvals.rules`.
+- The file of the agent and profile in `approvals.saved`
+  (`~/.local/state/agent-sandbox/approval-rules/<agent>-<profile>`), outside the
+  sandbox. The answers "always" add a line to it. It is a file of this user on this
+  machine: other machines do not get it. You can change it with an editor.
+
+A rule allows or denies requests to one destination (`<host>:<port>`), for all
+methods or one method, and for the paths of a pattern. The lines of the file:
+
+```
+allow example.com:443 GET /v1/**
+deny example.com:443 POST
+deny example.com:8443
+```
+
+The same rules in Nix:
+
+```nix
+programs.agent-sandbox.approvals.rules.claude-work = {
+  "example.com:443" = {
+    allow = [ { method = "GET"; path = "/v1/**"; } ];
+    deny = [ { method = "POST"; } ];
+  };
+  "example.com:8443".deny = [ { } ];
+};
+```
+
+The first rule covers the `GET` requests to the paths of its pattern, the second all
+`POST` requests, the third all requests and connections to the port. A rule without a
+method also covers the connections that the proxy does not decrypt. A deny rule wins
+over an allow rule. The order of the rules has no effect. A request that no rule
+covers shows the dialog. To forget an answer, remove its line: the next session asks
+again.
+
+nono applies an answer for the session to all paths of the method. Thus agent-approve
+allows only the request, and nono asks again for the next request, when the rule
+covers some paths only (not `/**`), or when a deny rule covers some paths of the
+method. The same applies to the answer "Allow for this session". agent-approve then
+applies the rules again, and the dialog does not show.
+
+To keep the saved rules on all machines, run `agent-approvals` outside the sandbox.
+It prints the rules of all files in `approvals.saved` as Nix for
+`approvals.rules`, without the rules that the Nix settings already have. A line that
+is not a rule is a comment in the output. It changes no file. Copy the output into
+your settings, apply them, then remove the lines from the files.
+
+A domain in the rules stays not listed: the requests that its rules do not cover
+show the dialog. A domain in `programs.agent-sandbox.domains` is listed: the proxy
+lets through its requests without agent-approve, and a request that its rules do
+not allow fails without a dialog.
 
 ### Scoped npm packages
 

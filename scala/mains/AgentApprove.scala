@@ -6,11 +6,12 @@
 // request. nono asks about an HTTPS request with its method and path (`Asked.Request`,
 // through the fallback route, `fallback` in agent-sandbox), and about another
 // connection with its domain and port only (`Asked.Connection`). First agent-approve
-// reads the answers that the user keeps (`Config.remembered`). Without such an answer,
-// it shows `dialog`. It answers nono on its output: `denied` (this request only),
-// `deny_session` or `allow_session` (until the session ends: `Asked.scope`). No
-// answer, an answer that it does not know, and a request that it cannot read deny only
-// the request.
+// applies the rules of the agent and profile (`ApprovalRule`): those of the Nix
+// settings (`Config.rules`) and those that the answers "always" saved (`Config.saved`).
+// A deny rule wins. Without a rule, it shows `dialog`. It answers nono on its output:
+// `denied` or `granted` (this request only), `deny_session` or `allow_session` (until
+// the session ends: `Asked.scope`). No answer, an answer that it does not know, and a
+// request that it cannot read deny only the request.
 // See docs/agent-sandbox.md.
 package agentsandbox.approve
 
@@ -26,6 +27,9 @@ import agentsandbox.lib.given
   *
   * @param name
   *   The command of the sandbox (`claude`, `agent-shell`), for the dialog.
+  * @param instance
+  *   The agent and profile (`claude`, `claude-work`, `agent-shell`): the rules and the
+  *   saved answers are its own.
   * @param dialog
   *   The program that asks the user. Its arguments: the seconds that it waits, the
   *   title, the text. It prints a word of `Answer`. Anything else denies.
@@ -36,20 +40,22 @@ import agentsandbox.lib.given
   *   The program that asks for the paths that "Always allow" covers. Its arguments:
   *   the seconds that it waits, the title, the text, the path to start with. It
   *   prints the pattern (`PathPattern`). No output: the user did not give one.
-  * @param remembered
-  *   The file with the answers "always allow" and "always deny", for all agents and
-  *   projects. One line for each answer: `allow example.com:8443` for all requests
-  *   and connections, `deny example.com:443 POST` for one method of HTTPS requests,
-  *   `allow example.com:443 GET /v1` with a pattern of paths too (`PathPattern`).
-  *   The last line that applies wins (`Main.remembered`). Outside the sandbox: the
-  *   agent cannot change it.
+  * @param rules
+  *   The rules of the Nix settings (`approvals.rules`).
+  * @param saved
+  *   The file with the rules that the answers "Always deny" and "Always allow" add,
+  *   one on each line (`ApprovalRule.parse`). Outside the sandbox: the agent cannot
+  *   change it.
   */
-final case class Config(name: CommandName, dialog: os.Path, pathEditor: os.Path, timeout: Seconds, remembered: os.Path)
-    derives upickle.default.Reader
-
-/** A host that the agent connects to, and its port: `example.com:443`. */
-object Destination extends TextNewtype
-type Destination = Destination.Type
+final case class Config(
+    name: CommandName,
+    instance: CommandName,
+    dialog: os.Path,
+    pathEditor: os.Path,
+    timeout: Seconds,
+    rules: Vector[ApprovalRule],
+    saved: os.Path
+) derives upickle.default.Reader
 
 /** The body of nono's HTTP request: JSON. */
 object RequestBody extends TextNewtype
@@ -103,26 +109,19 @@ enum Answer(val word: String):
 
   case DenySession extends Answer("deny-session")
 
-  /** Also in later sessions, and in the sessions of the other agents and projects. */
+  /** Also in the later sessions of this agent and profile, in all projects. */
   case DenyAlways extends Answer("deny-always")
 
   case AllowSession extends Answer("allow-session")
 
-  /** Also in later sessions, and in the sessions of the other agents and projects. */
+  /** Also in the later sessions of this agent and profile, in all projects. */
   case AllowAlways extends Answer("allow-always")
 
-/** An answer that the user keeps (`Config.remembered`), with its word in the file. */
-enum Remembered(val word: String):
-  case Allow extends Remembered("allow")
+/** A rule, and where it is: the Nix settings, or the file of saved rules. */
+final case class Found(rule: ApprovalRule, source: Noun)
 
-  case Deny extends Remembered("deny")
-
-/** The line of `Config.remembered` that applies to a request.
-  *
-  * @param paths
-  *   The paths that the line covers. None: all paths, and connections.
-  */
-final case class Kept(answer: Remembered, paths: Option[PathPattern])
+/** The decision of a rule. */
+final case class Ruled(decision: Decision, found: Found)
 
 /** nono's decision, with its spelling in the webhook's answer. */
 enum Decision(val wire: String):
@@ -227,55 +226,68 @@ object Main:
   def answer(output: Stdout): Answer =
     output.unwrap.linesIterator.nextOption().map(_.trim).flatMap(word => Answer.values.find(_.word == word)).getOrElse(Answer.Deny)
 
-  /** The answer that the user keeps for `asked` in the text of `Config.remembered`:
-    * the last line for its destination, without a method (all methods, and
-    * connections), with its method, or with its method and a pattern that its path
-    * matches. The file ignores a line that it does not know.
+  /** Whether `rule` covers `asked`: the same destination, and for a request also its
+    * method and path. A connection gets only the rules without a method.
     */
-  def remembered(text: String, asked: Asked): Option[Kept] =
-    val to = asked.destination.unwrap
-    val method = asked.scopeMethod.map(_.unwrap)
-    val path = asked match
-      case Asked.Connection(_) => None
+  def applies(rule: ApprovalRule, asked: Asked): Boolean =
+    rule.to.unwrap == asked.destination.unwrap && (asked match
+      case Asked.Connection(_) => rule.method.isEmpty
 
-      case Asked.Request(_, _, path) => Some(path)
-    def kept(word: String, paths: Option[PathPattern]): Option[Kept] =
-      Remembered.values.find(_.word == word).map(Kept(_, paths))
-    text.linesIterator
-      .map(_.trim.split(" +").toVector)
-      .flatMap {
-        case Vector(word, destination) if destination == to => kept(word, None)
+      case Asked.Request(_, method, path) => rule.method.forall(_.unwrap == method.unwrap) && rule.paths.matches(path))
 
-        case Vector(word, destination, lineMethod) if destination == to && method.contains(lineMethod) => kept(word, None)
+  def isDeny(rule: ApprovalRule): Boolean = rule.answer match
+    case RuleAnswer.Deny => true
 
-        case Vector(word, destination, lineMethod, pattern) if destination == to && method.contains(lineMethod) =>
-          PathPattern.parse(pattern).toOption.filter(p => path.exists(p.matches)).flatMap(p => kept(word, Some(p)))
+    case RuleAnswer.Allow => false
 
-        case _ => None
-      }
-      .toVector
-      .lastOption
-
-  /** nono's decision for a kept answer. An answer for some paths only is for this
-    * request only: an answer for the session covers all paths of the method.
+  /** Whether a deny rule covers some requests of the scope of `asked` (`Asked.scope`),
+    * maybe on other paths.
     */
-  def keptDecision(kept: Kept): Decision =
-    val allPaths = kept.paths.forall(_.unwrap == PathPattern.all.unwrap)
-    kept.answer match
-      case Remembered.Allow => if allPaths then Decision.AllowSession else Decision.Granted
+  def deniesInScope(rules: Vector[ApprovalRule], asked: Asked): Boolean =
+    rules.exists(rule =>
+      isDeny(rule) && rule.to.unwrap == asked.destination.unwrap && (asked match
+        case Asked.Connection(_) => rule.method.isEmpty
 
-      case Remembered.Deny => if allPaths then Decision.DenySession else Decision.Denied
+        case Asked.Request(_, method, _) => rule.method.forall(_.unwrap == method.unwrap))
+    )
 
-  /** Adds the answer for `asked` to `file`, for its scope (`Asked.scope`), and for
-    * `paths` only if given. A failure is a reason in nono's audit: the answer still
+  /** nono's decision to allow `asked`, by a rule or an answer for `allPaths` (all paths
+    * of the method) or not. nono applies an answer for the session to all the scope
+    * (`Asked.scope`). Thus it is only for this request when the answer is for some
+    * paths, or when a deny rule covers some requests of the scope.
+    */
+  def allowDecision(allPaths: Boolean, rules: Vector[ApprovalRule], asked: Asked): Decision =
+    if allPaths && !deniesInScope(rules, asked) then Decision.AllowSession else Decision.Granted
+
+  /** nono's decision for `asked` by `rules`: a deny rule wins, and a rule for all paths
+    * wins over a rule for some paths. None: no rule covers it.
+    */
+  def ruled(rules: Vector[Found], asked: Asked): Option[Ruled] =
+    val (denies, allows) = rules.filter(f => applies(f.rule, asked)).partition(f => isDeny(f.rule))
+    val widest = (found: Vector[Found]) => found.sortBy(f => !f.rule.allPaths).headOption
+    widest(denies)
+      .map(f => Ruled(if f.rule.allPaths then Decision.DenySession else Decision.Denied, f))
+      .orElse(widest(allows).map(f => Ruled(allowDecision(f.rule.allPaths, rules.map(_.rule), asked), f)))
+
+  /** The rules of `config`: those of the Nix settings, then those of the saved file.
+    * The file ignores a line that is not a rule.
+    */
+  def rules(config: Config): IO[Vector[Found]] =
+    Files
+      .readIfExists(config.saved)
+      .map(text =>
+        config.rules.map(Found(_, Noun("the Nix settings"))) ++
+          text.toVector.flatMap(ApprovalRule.parseAll).collect { case Right(rule) => Found(rule, Noun(config.saved.toString)) }
+      )
+
+  /** Adds `rule` to `file`. A failure is a reason in nono's audit: the answer still
     * applies to this session.
     */
-  def remember(file: os.Path, asked: Asked, answer: Remembered, paths: Option[PathPattern]): IO[Option[Message]] =
-    val line = (Vector(answer.word, asked.destination.unwrap) ++ asked.scopeMethod.map(_.unwrap) ++ paths.map(_.unwrap)).mkString(" ")
+  def save(file: os.Path, rule: ApprovalRule): IO[Option[Message]] =
     Files
-      .append(file, show"$line\n")
+      .append(file, show"${rule.line}\n")
       .as(none[Message])
-      .handleError(e => msg"agent-approve could not keep the answer in $file: ${e.getMessage}".some)
+      .handleError(e => msg"agent-approve could not save the rule in $file: ${e.getMessage}".some)
 
   /** Asks with `config.pathEditor` for the paths that "Always allow" covers, from the
     * path of `request` without its query. The pattern must match the path of
@@ -287,7 +299,7 @@ object Main:
     val title = show"${config.name}: always allow ${request.method} ${request.to.unwrap.stripSuffix(":443")}"
     val text =
       problem.fold("")(p => show"$p\n") +
-        "The paths that this answer allows, in all sessions: * is any text in one segment, ** is zero or more segments. " +
+        show"The paths that this answer allows, in all sessions of ${config.instance}: * is any text in one segment, ** is zero or more segments. " +
         show"For example /v1/** allows /v1 and all paths under it. The pattern must match $start."
     val again = (why: Message) =>
       if tries > 1 then askPaths(config, request, cwd, Some(why), tries - 1) else IO.pure(None)
@@ -313,10 +325,10 @@ object Main:
   def dialogText(config: Config, asked: Asked, cwd: os.Path): DialogText =
     val always = asked match
       case Asked.Connection(_) =>
-        show"The answers for this session and \"Always\" cover ${asked.scope}. \"Always\" applies to all agents and projects."
+        show"The answers for this session and \"Always\" cover ${asked.scope}. \"Always\" applies to all sessions of ${config.instance}."
 
       case Asked.Request(_, _, _) =>
-        show"The answers for this session and \"Always deny\" cover ${asked.scope}. \"Always allow\" asks for the paths that it covers. \"Always\" applies to all agents and projects."
+        show"The answers for this session and \"Always deny\" cover ${asked.scope}. \"Always allow\" asks for the paths that it covers. \"Always\" applies to all sessions of ${config.instance}."
     val warning = "An allowed domain gets these requests: the agent can send data to it. Allow it only if you know it and the work needs it."
     asked match
       case Asked.Connection(to) =>
@@ -341,16 +353,21 @@ object Main:
       .map((status, out) => if status.isSuccess then answer(out) else Answer.Deny)
       .handleError(_ => Answer.Deny)
 
-  /** nono's decision for `asked`: from the answer that the user keeps, else from the
-    * dialog. An answer "always" goes into `config.remembered`.
+  /** nono's decision for `asked`: from the rules, else from the dialog. An answer
+    * "always" adds a rule to `config.saved`.
     */
   def decide(config: Config, asked: Asked, cwd: os.Path): IO[String] = async[IO] {
     val scope = asked.scope
-    val kept = Files.readIfExists(config.remembered).await.flatMap(remembered(_, asked))
-    kept match
-      case Some(k) =>
-        val paths = k.paths.fold("")(p => show" $p")
-        response(keptDecision(k), msg"You always ${k.answer.word} $scope$paths (${config.remembered}).".some)
+    val found = rules(config).await
+    val all = found.map(_.rule)
+    val allowed = (decision: Decision, saved: Option[Message]) =>
+      val narrowed = decision match
+        case Decision.Granted => msg"A deny rule covers some requests of $scope, or the answer covers some paths only: thus only this request.".some
+
+        case Decision.AllowSession | Decision.DenySession | Decision.Denied => None
+      response(decision, saved.orElse(narrowed))
+    ruled(found, asked) match
+      case Some(Ruled(decision, f)) => response(decision, msg"The rule \"${f.rule.line}\" in ${f.source} applies.".some)
 
       case None =>
         ask(config, asked, cwd).await match
@@ -359,22 +376,24 @@ object Main:
           case Answer.DenySession => response(Decision.DenySession, msg"The user denied $scope for this session.".some)
 
           case Answer.DenyAlways =>
-            val failed = remember(config.remembered, asked, Remembered.Deny, None).await
+            val failed = save(config.saved, ApprovalRule(RuleAnswer.Deny, asked.destination, asked.scopeMethod, PathPattern.all)).await
             response(Decision.DenySession, failed.orElse(msg"The user always denies $scope.".some))
 
-          case Answer.AllowSession => response(Decision.AllowSession, None)
+          case Answer.AllowSession => allowed(allowDecision(true, all, asked), None)
 
           case Answer.AllowAlways =>
             asked match
-              case Asked.Connection(_) => response(Decision.AllowSession, remember(config.remembered, asked, Remembered.Allow, None).await)
+              case Asked.Connection(to) =>
+                val failed = save(config.saved, ApprovalRule(RuleAnswer.Allow, to, None, PathPattern.all)).await
+                allowed(allowDecision(true, all, asked), failed)
 
               case request: Asked.Request =>
                 askPaths(config, request, cwd, None, pathTries).await match
                   case None => response(Decision.Denied, msg"The user gave no paths to allow.".some)
 
                   case Some(paths) =>
-                    val failed = remember(config.remembered, asked, Remembered.Allow, Some(paths)).await
-                    response(keptDecision(Kept(Remembered.Allow, Some(paths))), failed)
+                    val rule = ApprovalRule(RuleAnswer.Allow, request.to, Some(request.method), paths)
+                    allowed(allowDecision(rule.allPaths, all, asked), save(config.saved, rule).await)
   }
 
   /** The HTTP response with nono's decision. */

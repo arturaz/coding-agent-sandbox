@@ -50,7 +50,9 @@ docs/agent-sandbox.md).
 
 When an agent sends a request to a domain that is not listed, a dialog shows its
 method and URL (for HTTPS) and asks you: deny it once, deny or allow it for the
-session, or always deny or allow it (`programs.agent-sandbox.approvals`).
+session, or always deny or allow it. The answers "always" are rules of the agent and
+profile, which you can move into the Nix settings (`agent-approvals`,
+`programs.agent-sandbox.approvals.rules`).
 
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent

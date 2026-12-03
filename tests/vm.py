@@ -292,9 +292,38 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     out = machine.succeed(shell(curl_status("https://always.test/b?q=1") + "true"))
     assert "403" not in out, f"curl got 403 after the dialog always allowed /b: {out}"
     machine.succeed("test $(grep -c always.test /tmp/approval-asked) = 2")
-    remembered = machine.succeed("cat /home/alice/.local/state/agent-sandbox/approvals")
+    saved = "/home/alice/.local/state/agent-sandbox/approval-rules/agent-shell"
+    remembered = machine.succeed(f"cat {saved}")
     expected = "allow always.test:443 GET /a/**\ndeny never.test:443 GET\nallow always.test:443 GET /b\n"
-    assert remembered == expected, f"the remembered answers: {remembered!r}"
+    assert remembered == expected, f"the saved rules: {remembered!r}"
+    # The rules of the Nix settings do not ask. A deny rule wins.
+    script = curl_status("https://ruled.test/ok/x") + curl_status("https://ruled.test/x", "-X POST") + curl_status("https://ruled.test/y", "-X POST")
+    out = machine.succeed(shell(script + "true"))
+    assert "403" not in out, f"curl got 403 for a request that a rule allows: {out}"
+    out = machine.succeed(shell(curl_status("https://ruled.test/ok/no/x") + curl_status("https://ruled.test/other") + "true"))
+    assert out.count("403") == 2, f"curl did not get 403 for a request that a rule denies or the dialog denied: {out}"
+    machine.succeed("test $(grep -c ruled.test /tmp/approval-asked) = 1")
+    machine.succeed("grep -qx 'agent-shell: GET ruled.test' /tmp/approval-asked")
+    # A deny rule for some paths of GET: the answer for the session allows one request,
+    # thus the next one asks again, and the denied path does not ask.
+    out = machine.succeed(shell(curl_status("https://narrow.test/a") + curl_status("https://narrow.test/b") + "true"))
+    assert "403" not in out, f"curl got 403 after the dialog allowed: {out}"
+    out = machine.succeed(shell(curl_status("https://narrow.test/secret/x") + "true"))
+    assert "403" in out, f"curl did not get 403 for a path that a rule denies: {out}"
+    machine.succeed("test $(grep -c narrow.test /tmp/approval-asked) = 2")
+    # agent-approvals prints the saved rules as Nix, without those that the Nix
+    # settings have, and with a comment for a line that is not a rule.
+    machine.succeed(f"echo 'allow ruled.test:443 POST' >> {saved}", f"echo 'not a rule' >> {saved}")
+    out = machine.succeed(as_alice("agent-approvals"))
+    for line in [
+        '"always.test:443" = {',
+        'allow = [ { method = "GET"; path = "/a/**"; } { method = "GET"; path = "/b"; } ];',
+        'deny = [ { method = "GET"; } ];',
+        "# Not a rule in",
+    ]:
+        assert line in out, f"agent-approvals did not print {line!r}: {out}"
+    assert "ruled.test" not in out, f"agent-approvals printed a rule of the Nix settings: {out}"
+    machine.succeed(f"cat > /tmp/rules.nix <<'EOF'\n{{\n{out}}}\nEOF\nnix-instantiate --parse /tmp/rules.nix")
     machine.succeed("rm /tmp/approval-asked")
     out = machine.succeed(shell(curl_status("https://allowed.test") + "true", mode="home", cwd="~"))
     assert "403" in out, f"the home mode did not get 403: {out}"

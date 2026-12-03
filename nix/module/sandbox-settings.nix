@@ -289,9 +289,25 @@ in
       "cloudcode-pa.googleapis.com" = readOnly ++ allow [ "POST" ] "/v1internal:*";
       "daily-cloudcode-pa.googleapis.com" = readOnly ++ allow [ "POST" ] "/v1internal:*";
 
+      # Google's AI Code API: remote settings and license checks of agy. Read-only on
+      # these two paths so agy loads its settings and plan without sending data out.
+      "aicode.googleapis.com" =
+        allow [ "GET" ] "/v1alpha:fetchConfig" ++ allow [ "GET" ] "/v1alpha:fetchLicenses";
+
       # Google's other APIs (the user's info). Read-only: with a token, an agent could
       # upload files (for example, to Drive).
       "www.googleapis.com" = readOnly;
+
+      # Google's static files CDN: the plugin marketplaces of agy
+      # (plugins/marketplace.json and plugins-partners/marketplace.json). Allowed
+      # read-only under /antigravity/** so agy lists its plugins without access to
+      # other static assets.
+      "www.gstatic.com" = readOnlyUnder "/antigravity/**";
+
+      # Google's Clearcut telemetry endpoint (usage logs of agy). Allowed on POST /log
+      # so agy does not ask on every session. It goes to Google, the vendor that
+      # already gets all prompts and code of agy.
+      "play.googleapis.com" = allow [ "POST" ] "/log";
 
       # The updates: the site, the updater's service, and the releases in Google
       # Cloud Storage. That domain has all buckets, also buckets that an agent could
@@ -500,4 +516,23 @@ in
     ] (_: "https://platform.claude.com/oauth/code/callback");
   };
 
+  # Default rules of the approval dialog for each agent (`approvals.nix`). They apply to
+  # every instance of the agent (also its profiles), and user rules in
+  # `programs.agent-sandbox.approvals.rules` can override them.
+  agentApprovalRules = {
+    agy =
+      # Google's user-content CDN for account profile pictures (/a/**). Denied because
+      # agy in a terminal does not need an avatar. Denying stops the approval dialog
+      # from asking. Google serves avatars from lh3 through lh6, so all four stay denied.
+      lib.genAttrs
+        [
+          "lh3.googleusercontent.com:443"
+          "lh4.googleusercontent.com:443"
+          "lh5.googleusercontent.com:443"
+          "lh6.googleusercontent.com:443"
+        ]
+        (_: {
+          deny = [ { } ];
+        });
+  };
 }

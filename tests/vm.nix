@@ -18,9 +18,9 @@ let
         ];
       }
 
-      # A dialog that answers without a person: it allows allowed.test for the session,
-      # always allows always.test, always denies never.test, and denies the other
-      # domains. vm.py reads what it asked (the title has the method and the domain of
+      # A dialog that answers without a person: it allows allowed.test and narrow.test
+      # for the session, always allows always.test, always denies never.test, and
+      # denies the other domains. vm.py reads what it asked (the title has the method and the domain of
       # an HTTPS request, or the domain and the port of another connection).
       {
         # "Always allow" for always.test covers /a/**, the other paths only themselves.
@@ -34,12 +34,40 @@ let
           '';
         };
 
+        # Rules in Nix: they do not ask. A deny rule for some paths makes an answer for
+        # the session (narrow.test) apply to one request only.
+        programs.agent-sandbox.approvals.rules.agent-shell = {
+          "ruled.test:443" = {
+            allow = [
+              {
+                method = "GET";
+                path = "/ok/**";
+              }
+              { method = "POST"; }
+            ];
+
+            deny = [
+              {
+                method = "GET";
+                path = "/ok/no/**";
+              }
+            ];
+          };
+
+          "narrow.test:443".deny = [
+            {
+              method = "GET";
+              path = "/secret/**";
+            }
+          ];
+        };
+
         programs.agent-sandbox.approvals.dialog = pkgs.writeShellApplication {
           name = "test-approval-dialog";
           text = ''
             echo "$2" >> /tmp/approval-asked
             case "$2" in
-              *allowed.test*) echo allow-session ;;
+              *allowed.test* | *narrow.test*) echo allow-session ;;
               *always.test*) echo allow-always ;;
               *never.test*) echo deny-always ;;
               *) echo deny ;;
