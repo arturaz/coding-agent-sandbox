@@ -182,6 +182,24 @@ let
         work.default = true;
       };
     };
+
+    "an externally sandboxed profile for an agent without unsandboxed" = withAllAgents {
+      programs.agent-sandbox.profiles.agy.work = {
+        default = true;
+        externallySandboxed = true;
+      };
+    };
+
+    "an externally sandboxed profile when allowUnsandboxed is false" = withAllAgents {
+      programs.agent-sandbox = {
+        allowUnsandboxed = false;
+
+        profiles.claude.work = {
+          default = true;
+          externallySandboxed = true;
+        };
+      };
+    };
   };
 
   # Those of `wrong` that evaluate: none must.
@@ -207,7 +225,7 @@ in
     modules = withAllAgents {
       programs.agent-sandbox.profiles.claude = {
         personal.default = true;
-        work = { };
+        work.externallySandboxed = true;
       };
     };
   };

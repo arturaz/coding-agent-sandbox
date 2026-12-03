@@ -40,7 +40,8 @@ For each agent (here `claude`):
 With `programs.agent-sandbox.profiles`, one agent can have multiple isolated logins
 (for example, `claude-personal` and `claude-work`). Each profile gets its own sandbox
 home, commands and unsandboxed config directory. Set `default = true` on one profile
-so that `claude` uses it.
+so that `claude` uses it. Set `externallySandboxed = true` on a profile when an
+outside sandbox already contains it and it must start without agent-sandbox.
 
 Also `agent-shell` (a shell in the same sandbox, to see what the agents see) and
 `agent-denials` (the requests that the proxy refused, to find a missing domain).

@@ -1,11 +1,12 @@
 // agent-unsandboxed (nix/module/sandbox.nix): runs a coding agent without the
-// sandbox, as the user, with all of the user's files, network and programs (the
-// unsandboxed mode of agent-mode, with `programs.agent-sandbox.allowUnsandboxed`). It first shows
-// the risks, and starts the agent only when the user types CONFIRM on a terminal. The
-// agent's install is not the sandbox's: a sandboxed agent could change that one, and
-// thus run code here. Before the question, it shows each field of the project's
-// settings that is not known to be safe (`safeProjectSettings`): an agent in the
-// sandbox could have put a command there. See docs/agent-sandbox.md.
+// sandbox, as the user, from its own install (`unsandboxedPrefix`). In `Ask` mode
+// (`<agent>-mode unsandboxed`), it shows the risks and any unsafe fields of the
+// project's settings (`safeProjectSettings`), and starts the agent only when the user
+// types CONFIRM on a terminal. In `External` mode (`externallySandboxed` on a profile),
+// an outside sandbox already contains the agent, so it writes one line to stderr and
+// starts the agent without a question. The agent's install is not the sandbox's: a
+// sandboxed agent could change that one, and thus run code here. See
+// docs/agent-sandbox.md.
 package agentsandbox.unsandboxed
 
 import cats.effect.{ExitCode, IO}
@@ -27,19 +28,41 @@ import agentsandbox.lib.given
   */
 final case class SettingsFile(path: os.RelPath, safe: JsonAllowed) derives upickle.default.Reader
 
+/** Whether `agent-unsandboxed` asks for confirmation before it starts the agent. */
+enum Confirmation derives upickle.default.Reader:
+  /** Show the risks and unsafe project settings, and start only after the user types
+    * `CONFIRM` on a terminal.
+    */
+  case Ask
+
+  /** Write one line to stderr and start without a question: an outside sandbox already
+    * contains the agent (`externallySandboxed` in `programs.agent-sandbox.profiles`).
+    */
+  case External
+
 /** The settings nix/module/sandbox.nix writes.
   *
   * @param name
-  *   The agent's command in the sandbox (`claude`). The text shows it.
+  *   The agent's command (`claude`, or `claude-work`). The text shows it.
   * @param program
   *   The agent's command without the sandbox (nix/lib/self-updating.nix, with its own
   *   install).
   * @param env
   *   Environment variables for the agent (for example, `CLAUDE_CONFIG_DIR` for a
   *   profile). Empty when the agent has no profile.
+  * @param settingsFiles
+  *   The project settings files to check before the question in `Ask` mode.
+  * @param confirmation
+  *   Whether to ask for `CONFIRM` (`Ask`) or start directly because an outside sandbox
+  *   contains the agent (`External`).
   */
-final case class Config(name: CommandName, program: os.Path, env: Env, settingsFiles: Vector[SettingsFile])
-    derives upickle.default.Reader
+final case class Config(
+    name: CommandName,
+    program: os.Path,
+    env: Env,
+    settingsFiles: Vector[SettingsFile],
+    confirmation: Confirmation
+) derives upickle.default.Reader
 
 object Main:
   val name: CommandName = CommandName("agent-unsandboxed")
@@ -48,7 +71,10 @@ object Main:
   val confirmation = "CONFIRM"
 
   val command: Command[CliArgs] =
-    Service.argsCommand(name, Help(show"Run a coding agent without the sandbox, after the user types $confirmation."))
+    Service.argsCommand(
+      name,
+      Help(show"Run a coding agent without agent-sandbox (after $confirmation, or directly when an outside sandbox contains it).")
+    )
 
   /** The risks, and the question. On a terminal, with colors and emojis. */
   def warning(agent: CommandName): String =
@@ -99,19 +125,31 @@ object Main:
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[Config](file).await
-    failUnless(Terminal.stdinIsTerminal.liftToScript.await)(
-      msg"A person must type $confirmation on a terminal. The input is not a terminal."
-    ).await
-    val cwd = IO(os.pwd).await
-    val project = VcsRoot.of(cwd).await.getOrElse(cwd)
-    val unsafe = unsafeSettings(project, config.settingsFiles).liftToScript.await
-    val unsafeText =
-      if unsafe.isEmpty then ""
-      else
-        show"\n${show"⚠️  The settings of $project have these fields, which can run commands here. An agent in the sandbox can change them:".styledError(Style.Bold, Style.Yellow)}\n" +
-          unsafe.map(line => show"   $line\n").mkString
-    Output.plain.error(unsafeText + warning(config.name)).liftToScript.await
-    val answer = IO.blocking(Option(scala.io.StdIn.readLine()).getOrElse("")).liftToScript.await
-    failUnless(answer.trim == confirmation)(msg"You did not type $confirmation. ${config.name} did not start.").await
+
+    config.confirmation match
+      case Confirmation.Ask =>
+        failUnless(Terminal.stdinIsTerminal.liftToScript.await)(
+          msg"A person must type $confirmation on a terminal. The input is not a terminal."
+        ).await
+        val cwd = IO(os.pwd).await
+        val project = VcsRoot.of(cwd).await.getOrElse(cwd)
+        val unsafe = unsafeSettings(project, config.settingsFiles).liftToScript.await
+
+        val unsafeText =
+          if unsafe.isEmpty then ""
+          else
+            show"\n${show"⚠️  The settings of $project have these fields, which can run commands here. An agent in the sandbox can change them:".styledError(Style.Bold, Style.Yellow)}\n" +
+              unsafe.map(line => show"   $line\n").mkString
+        Output.plain.error(unsafeText + warning(config.name)).liftToScript.await
+        val answer = IO.blocking(Option(scala.io.StdIn.readLine()).getOrElse("")).liftToScript.await
+        failUnless(answer.trim == confirmation)(msg"You did not type $confirmation. ${config.name} did not start.").await
+
+      case Confirmation.External =>
+        Output.plain
+          .errorln(
+            show"${config.name} starts without agent-sandbox: an outside sandbox contains it (programs.agent-sandbox.profiles)."
+          )
+          .liftToScript
+          .await
     Proc.exec(CommandWords(Vector(config.program.toString) ++ args.unwrap), env = config.env).await
   }

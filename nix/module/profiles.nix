@@ -2,8 +2,10 @@
 # gets its own sandbox home, project state, watched state and update stamp under
 # `profilesDir`, and its own config directory outside the sandbox (`unsandboxedConfigEnv`).
 # One profile per agent has `default = true`: `<agent>`, `<agent>-mode`,
-# `<agent>-move-settings` and `claudeVscodeWrapper` use it. Without profiles for an
-# agent, it uses `programs.agent-sandbox.home` and `projectStore` as before. See
+# `<agent>-move-settings` and `claudeVscodeWrapper` use it. A profile with
+# `externallySandboxed = true` skips agent-sandbox and runs the agent from its
+# unsandboxed install because an outside sandbox already contains it. Without profiles
+# for an agent, it uses `programs.agent-sandbox.home` and `projectStore` as before. See
 # docs/agent-sandbox.md.
 {
   config,
@@ -32,10 +34,19 @@ let
   ];
 
   profileSubmodule = types.submodule {
-    options.default = lib.mkEnableOption ''
-      the default profile for this agent (`<agent>`, `<agent>-mode`,
-      `<agent>-move-settings`)
-    '';
+    options = {
+      default = lib.mkEnableOption ''
+        the default profile for this agent (`<agent>`, `<agent>-mode`,
+        `<agent>-move-settings`)
+      '';
+
+      externallySandboxed = lib.mkEnableOption ''
+        running this profile without agent-sandbox because a sandbox outside
+        agent-sandbox (for example, the organization's managed settings of the
+        agent) already contains it. The profile's commands then start the agent
+        from its unsandboxed install
+      '';
+    };
   };
 
   instanceSubmodule = types.submodule {
@@ -69,6 +80,11 @@ let
         type = types.bool;
         description = "Whether the plain `<agent>` commands use this instance.";
       };
+
+      externallySandboxed = lib.mkOption {
+        type = types.bool;
+        description = "Whether an outside sandbox contains this instance, so its commands skip agent-sandbox.";
+      };
     };
   };
 
@@ -97,6 +113,7 @@ let
           inherit (cfg) projectStore;
           unsandboxedEnv = { };
           isDefault = true;
+          externallySandboxed = false;
         };
       }
     else
@@ -111,6 +128,7 @@ let
           projectStore = "${cfg.profilesDir}/${instanceName}/projects";
           unsandboxedEnv = unsandboxedEnvFor agent profile;
           isDefault = prof.default;
+          inherit (prof) externallySandboxed;
         }
       ) agentProfiles;
 
@@ -132,18 +150,25 @@ let
     let
       at = "programs.agent-sandbox.profiles.${agent}";
       defaults = lib.attrNames (lib.filterAttrs (_: p: p.default) agentProfiles);
+      knownAgent = cfg.agents ? ${agent};
     in
     lib.optional (
-      !(cfg.agents ? ${agent})
+      !knownAgent
     ) "${at}: ${agent} is not a known agent (${lib.concatStringsSep ", " (lib.attrNames cfg.agents)})."
     ++ lib.concatLists (
       lib.mapAttrsToList (
-        profile: _:
+        profile: prof:
         lib.optional (!isName profile) "${at}.${profile}: the name of a profile must match ${namePattern}."
         ++ lib.optional (lib.elem profile reservedNames) "${at}.${profile}: ${profile} is a reserved command name."
         ++ lib.optional (
           cfg.agents ? "${agent}-${profile}"
         ) "${at}.${profile}: ${agent}-${profile} is the name of an agent."
+        ++
+          lib.optional (prof.externallySandboxed && knownAgent && cfg.agents.${agent}.unsandboxed == null)
+            "${at}.${profile}.externallySandboxed: ${agent} has no unsandboxed program (programs.agent-sandbox.agents.${agent}.unsandboxed is null)."
+        ++
+          lib.optional (prof.externallySandboxed && !cfg.allowUnsandboxed)
+            "${at}.${profile}.externallySandboxed: set programs.agent-sandbox.allowUnsandboxed = true to use externallySandboxed."
       ) agentProfiles
     )
     ++ lib.optionals (agentProfiles != { } && lib.length defaults != 1) [

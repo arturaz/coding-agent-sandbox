@@ -67,8 +67,10 @@ command of the mode.
 These commands are subcommands of one Scala Native program of their own,
 `agent-sandbox` (`scala/`, the flake's package `agent-sandbox`).
 
-An agent runs outside the sandbox only when you start its `unsandboxed` mode and type
-`CONFIRM`. The VS Code extension of Claude Code can run the agent in the sandbox too:
+An agent runs outside agent-sandbox only when you start its `unsandboxed` mode and
+type `CONFIRM`, or on a profile with `externallySandboxed = true` (see
+[Profiles](#profiles)). The VS Code extension of Claude Code can run the agent in the
+sandbox too:
 set its setting `claudeCode.claudeProcessWrapper` to
 `programs.agent-sandbox.claudeVscodeWrapper`. Without it, the extension runs the
 agent outside the sandbox.
@@ -887,6 +889,15 @@ Each profile gets its own commands (`claude-personal`, `claude-personal-mode`,
 
 Set `default = true` on one profile per agent. The plain commands (`claude`,
 `claude-mode`, `claude-move-settings`) and `claudeVscodeWrapper` use that profile.
+
+Set `externallySandboxed = true` on a profile when a sandbox outside agent-sandbox
+already contains it (for example, an organization's managed settings that turn on
+Claude Code's own bubblewrap sandbox). That profile's command (`claude-work`, and
+`claude` plus `claudeVscodeWrapper` if it is the default profile) starts the agent
+directly from its unsandboxed install (`programs.agent-sandbox.unsandboxedPrefix`)
+with its profile config directory, without `CONFIRM`. It writes one line to stderr
+before the agent starts. This requires an agent with an `unsandboxed` program and
+`programs.agent-sandbox.allowUnsandboxed = true`.
 
 ## Changing what the sandbox shows
 

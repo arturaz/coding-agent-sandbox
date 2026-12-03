@@ -7,8 +7,9 @@
 # ~/.local of that home, in the install sandbox (`agents.<name>.install`). After that,
 # the sandbox asks once a day whether to update it. The agent cannot change its install.
 # The nixpkgs packages are late.
-# An agent runs outside the sandbox only with `<agent>-mode unsandboxed`, from an install of its
-# own (`unsandboxedPrefix`). See docs/agent-sandbox.md.
+# An agent runs outside agent-sandbox only with `<agent>-mode unsandboxed`, or on a
+# profile with `externallySandboxed = true`, from an install of its own
+# (`unsandboxedPrefix`). See docs/agent-sandbox.md.
 #
 # This module does not need Home Manager: it uses only its own options, `lib` and
 # `pkgs`. Its result is `programs.agent-sandbox.package`, with all the commands.

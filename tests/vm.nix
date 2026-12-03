@@ -58,6 +58,7 @@ let
           profiles.profiled = {
             one.default = true;
             two = { };
+            external.externallySandboxed = true;
           };
 
           # Plain text that the test can read, from the jj that the review puts first on

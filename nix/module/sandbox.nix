@@ -13,7 +13,10 @@
 #   It reaches only the agent's own domains that do not send data to other persons,
 #   and writes only to its own home.
 # - unsandboxed (with `programs.agent-sandbox.allowUnsandboxed`): no sandbox, from the agent's
-#   own install, after the user types CONFIRM (agent-unsandboxed).
+#   own install, after the user types CONFIRM (agent-unsandboxed). A profile with
+#   `externallySandboxed = true` also runs `agent-unsandboxed` directly as `<agent>-<profile>`
+#   (and `<agent>` / `claudeVscodeWrapper` when it is the default profile), without the
+#   CONFIRM question.
 # `<agent>-move-settings` moves the agent's settings from the user's home into the
 # sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
 # sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
@@ -641,22 +644,30 @@ let
     }) m.ssh;
   };
 
-  # The agent without the sandbox, after the user types CONFIRM. Null when it is off,
-  # or when the agent has no `unsandboxed` command.
+  # The agent without agent-sandbox, from its own install. With `confirmation = "Ask"`,
+  # the user types CONFIRM. With `confirmation = "External"`, an outside sandbox already
+  # contains it, so it starts directly. Null when `allowUnsandboxed` is false or the
+  # agent has no `unsandboxed` program.
   unsandboxedCommand =
     {
       name,
+      commandName ? "${name}-unsandboxed",
       spec,
       unsandboxedEnv ? { },
+      confirmation ? "Ask",
     }:
+    assert lib.elem confirmation [
+      "Ask"
+      "External"
+    ];
     if cfg.allowUnsandboxed && spec.unsandboxed or null != null then
       scriptsCommand {
-        name = "${name}-unsandboxed";
+        name = commandName;
         subcommand = "agent-unsandboxed";
         passArgs = true;
 
         settings = {
-          inherit name;
+          inherit name confirmation;
           program = lib.getExe spec.unsandboxed;
           env = unsandboxedEnv;
 
@@ -735,7 +746,29 @@ let
       lib.attrsToList cfg.agentInstances
     );
 
-  # For each agent instance: `<name>` (the sandbox), `<name>-mode` and `<name>-move-settings`.
+  # The main command (`<name>`) of an agent instance: the sandbox, or `agent-unsandboxed`
+  # with `confirmation = "External"` when an outside sandbox already contains the profile.
+  instanceMainCommand =
+    name: inst:
+    let
+      spec = cfg.agents.${inst.agent};
+    in
+    if inst.externallySandboxed then
+      unsandboxedCommand {
+        inherit name spec;
+        commandName = name;
+        inherit (inst) unsandboxedEnv;
+        confirmation = "External";
+      }
+    else
+      sandboxed
+        (sandboxModes {
+          inherit name spec;
+          inherit (inst) sandboxHome projectStore;
+        }).sandbox;
+
+  # For each agent instance: `<name>` (the main command), `<name>-mode` and
+  # `<name>-move-settings`.
   instanceCommands = lib.concatLists (
     lib.mapAttrsToList (
       name: inst:
@@ -743,12 +776,7 @@ let
         spec = cfg.agents.${inst.agent};
       in
       [
-        (sandboxed
-          (sandboxModes {
-            inherit name spec;
-            inherit (inst) sandboxHome projectStore;
-          }).sandbox
-        )
+        (instanceMainCommand name inst)
         (modeCommand {
           inherit name spec;
           inherit (inst) sandboxHome projectStore unsandboxedEnv;
@@ -770,18 +798,12 @@ let
         let
           defaultName = defaultEntry.name;
           inst = defaultEntry.value;
-          defaultSandbox =
-            sandboxed
-              (sandboxModes {
-                name = defaultName;
-                inherit spec;
-                inherit (inst) sandboxHome projectStore;
-              }).sandbox;
+          defaultCommand = instanceMainCommand defaultName inst;
         in
         [
           (pkgs.runCommand agent { meta.mainProgram = agent; } ''
             mkdir -p "$out/bin"
-            ln -s ${lib.getExe defaultSandbox} "$out/bin/${agent}"
+            ln -s ${lib.getExe defaultCommand} "$out/bin/${agent}"
           '')
           (modeCommand {
             name = agent;
@@ -858,13 +880,7 @@ let
     let
       name = defaultClaudeEntry.name;
       inst = defaultClaudeEntry.value;
-      cmd =
-        sandboxed
-          (sandboxModes {
-            inherit name;
-            spec = cfg.agents.claude;
-            inherit (inst) sandboxHome projectStore;
-          }).sandbox;
+      cmd = instanceMainCommand name inst;
     in
     pkgs.writeShellApplication {
       name = "claude-vscode";
