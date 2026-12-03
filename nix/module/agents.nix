@@ -26,6 +26,18 @@ in
       };
       unsandboxed = agents.claude unsandboxed;
 
+      # The small model: the summaries are short. No tools, no MCP servers, and no saved
+      # session.
+      summarizeArgs = [
+        "-p"
+        "--model"
+        "haiku"
+        "--tools"
+        ""
+        "--strict-mcp-config"
+        "--no-session-persistence"
+      ];
+
       unsandboxedConfigEnv = {
         var = "CLAUDE_CONFIG_DIR";
         dirPrefix = ".claude";
@@ -308,6 +320,47 @@ in
           ".gemini/config/plugins"
         ];
       };
+
+      # In print mode, agy does not read its input, thus the text comes in a
+      # stream-json message. `-p` takes the prompt as its value, and agy drops it in
+      # this mode: it gets an empty one. The small model: the summaries are short.
+      summarizeProtocol = "agyStreamJson";
+
+      summarizeArgs = [
+        "--model"
+        "gemini-4-hydrogen-low"
+        "--input-format"
+        "stream-json"
+        "--output-format"
+        "stream-json"
+
+        # A text that starts with `/` is a slash command else.
+        "--disable-slash-commands"
+
+        # agy has no flag that removes its tools. These rules deny each kind of tool
+        # action. `strict` asks for each other action, and in print mode agy denies
+        # what it must ask for.
+        "--settings"
+        (builtins.toJSON {
+          toolPermission = "strict";
+
+          permissions.deny = [
+            "command(*)"
+            "mcp(*)"
+            "read_file(*)"
+            "write_file(*)"
+            "read_url(*)"
+            "execute_url(*)"
+            "download_url(*)"
+
+            # agy checks a command outside its own terminal sandbox with this kind.
+            "unsandboxed(*)"
+          ];
+        })
+
+        "-p"
+        ""
+      ];
 
       whyNoUnsandboxed = "its installer always installs into ~/.local, not into a directory of its own (programs.agent-sandbox.unsandboxedPrefix). An agy in ~/.local/bin can come before the sandbox's agy in PATH: then agy alone starts without the sandbox.";
 

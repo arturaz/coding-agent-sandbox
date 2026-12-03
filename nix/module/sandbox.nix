@@ -908,11 +908,15 @@ in
     package = lib.mkOption {
       type = lib.types.package;
       readOnly = true;
-      description = "All the commands: those of each agent, `agent-shell` and `agent-denials`.";
+      description = "All the commands: those of each agent, `agent-shell`, `agent-denials` and `agent-summarize`.";
 
       default = pkgs.buildEnv {
         name = "agent-sandbox";
-        paths = commands ++ shellCommands ++ [ denials ];
+        paths =
+          commands
+          ++ shellCommands
+          ++ [ denials ]
+          ++ lib.optional (cfg.summarize.command != null) cfg.summarize.command;
       };
     };
 
@@ -950,6 +954,36 @@ in
         credentials, keys, browser profiles, histories. Definitions add to the default
         list (`homeHidden` in sandbox-settings.nix). `lib.mkForce` replaces it.
       '';
+    };
+
+    instanceCommands = lib.mkOption {
+      type = lib.types.attrsOf lib.types.package;
+      internal = true;
+      readOnly = true;
+      description = "The main command (`<name>`) of each agent instance, by the instance's name.";
+      # Without the nulls: a profile with `externallySandboxed` has no command when
+      # `allowUnsandboxed` is false, and an assertion of profiles.nix says so.
+      default = lib.filterAttrs (_: c: c != null) (lib.mapAttrs instanceMainCommand cfg.agentInstances);
+    };
+
+    instanceModeCommands = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.attrsOf lib.types.package);
+      internal = true;
+      readOnly = true;
+
+      description = ''
+        The command of each mode (modes.nix) of each agent instance, by the instance's
+        name and the mode's name: what `<name>-mode <mode>` starts.
+      '';
+
+      default = lib.mapAttrs (
+        name: inst:
+        lib.mapAttrs (_: sandboxed) (sandboxModes {
+          inherit name;
+          spec = cfg.agents.${inst.agent};
+          inherit (inst) sandboxHome projectStore;
+        })
+      ) cfg.agentInstances;
     };
 
     activeAgents = lib.mkOption {

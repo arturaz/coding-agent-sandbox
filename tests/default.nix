@@ -200,6 +200,39 @@ let
         };
       };
     };
+
+    "a summarizer that is not an agent or a profile" = withAllAgents {
+      programs.agent-sandbox.summarize.order = [ { agent = "not-an-agent"; } ];
+    };
+
+    "a summarizer without summarizeArgs" = withAllAgents {
+      programs.agent-sandbox.summarize.order = [ { agent = "codex"; } ];
+    };
+
+    "a summarizer with a profile that does not exist" = withAllAgents {
+      programs.agent-sandbox.summarize.order = [
+        {
+          agent = "claude";
+          profile = "work";
+        }
+      ];
+    };
+
+    "a summarizer with a mode that does not exist" = withAllAgents {
+      programs.agent-sandbox.summarize.order = [
+        {
+          agent = "claude";
+          mode = "not-a-mode";
+        }
+      ];
+    };
+
+    "a summarizer two times" = withAllAgents {
+      programs.agent-sandbox.summarize.order = [
+        { agent = "claude"; }
+        { agent = "claude"; }
+      ];
+    };
   };
 
   # Those of `wrong` that evaluate: none must.
@@ -227,6 +260,19 @@ in
         personal.default = true;
         work.externallySandboxed = true;
       };
+
+      # A profile without the sandbox, and the default profile in a mode.
+      programs.agent-sandbox.summarize.order = [
+        {
+          agent = "claude";
+          profile = "work";
+        }
+
+        {
+          agent = "claude";
+          mode = "open-network";
+        }
+      ];
     };
   };
 

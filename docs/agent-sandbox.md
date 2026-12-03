@@ -899,6 +899,58 @@ with its profile config directory, without `CONFIRM`. It writes one line to stde
 before the agent starts. This requires an agent with an `unsandboxed` program and
 `programs.agent-sandbox.allowUnsandboxed = true`.
 
+## Summaries
+
+`agent-summarize <prompt>` (`nix/module/summarize.nix`) gives the text on its input
+and the prompt to a coding agent, and prints the answer. A script can use it for a
+commit message, for example:
+
+```sh
+git diff | agent-summarize "Write a commit message for the diff on stdin."
+```
+
+It asks the entries of `programs.agent-sandbox.summarize.order` in that order. Each
+entry names an agent, and optionally a profile and a mode:
+
+```nix
+programs.agent-sandbox.summarize.order = [
+  {
+    agent = "claude";
+    profile = "work";
+  }
+
+  {
+    agent = "claude";
+    profile = "personal";
+    mode = "open-network";
+  }
+];
+```
+
+Without a profile, the entry is the default profile, or the agent itself when it has
+no profiles. Without a mode, the agent starts with its main command. That is its
+sandbox, or no sandbox on a profile with `externallySandboxed`. With a mode, it starts as
+`<agent>-mode <mode>` does. When an agent fails, answers nothing or does not answer in
+`summarize.timeoutSeconds`, `agent-summarize` asks the next one.
+
+To ask only one agent, give `--agent`, `--profile` or `--mode` (Tab completes their
+values). The defaults are the only agent, its default profile and its main command:
+
+```sh
+git diff | agent-summarize --profile work --mode open-network "Summarize the diff."
+```
+
+Each agent gets the arguments of `agents.<name>.summarizeArgs`: for Claude Code, its
+small model and no tools. Only an agent with `summarizeArgs` can summarize.
+`agents.<name>.summarizeProtocol` says how the agent gets the prompt and the text. agy
+does not read its input in print mode, thus it gets both in one message of its
+`stream-json` input. agy has no flag that removes its tools: its `--settings` deny
+each kind of tool action. agy saves each answer as a conversation, thus
+`agent-summarize` then removes that conversation by its ID (`agy conversations clean
+<id>`). The agent starts in an empty directory of its own (`summarize.directory`), thus it reads no
+project's instructions. Without a terminal, the sandbox does not ask about the changes
+since the last start. It starts the agent, and the next start on a terminal asks.
+
 ## Changing what the sandbox shows
 
 Change the settings `programs.agent-sandbox.*`:

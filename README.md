@@ -43,8 +43,10 @@ home, commands and unsandboxed config directory. Set `default = true` on one pro
 so that `claude` uses it. Set `externallySandboxed = true` on a profile when an
 outside sandbox already contains it and it must start without agent-sandbox.
 
-Also `agent-shell` (a shell in the same sandbox, to see what the agents see) and
-`agent-denials` (the requests that the proxy refused, to find a missing domain).
+Also `agent-shell` (a shell in the same sandbox, to see what the agents see),
+`agent-denials` (the requests that the proxy refused, to find a missing domain) and
+`agent-summarize` (it asks the agents in a set order about the text on its input, see
+docs/agent-sandbox.md).
 
 When an agent connects to a domain that is not listed, a dialog asks you: deny it,
 allow it once, or allow it for the session (`programs.agent-sandbox.approvals`).

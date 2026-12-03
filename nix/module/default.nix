@@ -26,6 +26,8 @@
 #   the TCP servers of all agents.
 # - presets.nix: sets of domains that teams turn on or off.
 # - approvals.nix: a dialog for a request to a domain that is not listed.
+# - summarize.nix: `agent-summarize`, which asks the agents in a set order for a
+#   summary of a text.
 # - lib.nix: the access to a domain (all requests, or only some).
 # - home-paths.nix: the paths of the user's home (`~/...`) in the settings.
 # - sandbox-settings.nix: what all agents get (paths, environment, network domains).
@@ -53,6 +55,7 @@ in
     ./network.nix
     ./presets.nix
     ./approvals.nix
+    ./summarize.nix
   ];
 
   options.programs.agent-sandbox = {
@@ -263,6 +266,37 @@ in
                 "<name> does not have the mode unsandboxed: ", thus it starts with a
                 lowercase letter and ends with a period. Set it only when `unsandboxed`
                 is null.
+              '';
+            };
+
+            summarizeArgs = lib.mkOption {
+              type = types.nullOr (types.listOf types.str);
+              default = null;
+
+              description = ''
+                The arguments that make the agent answer one prompt and stop, without
+                tools (`agent-summarize`, summarize.nix). `summarizeProtocol` says where
+                the prompt and the text go. Null: the agent cannot be in
+                `programs.agent-sandbox.summarize.order`.
+              '';
+            };
+
+            summarizeProtocol = lib.mkOption {
+              type = types.enum [
+                "print"
+                "agyStreamJson"
+              ];
+
+              default = "print";
+
+              description = ''
+                How `agent-summarize` gives the prompt and the text to the agent, and
+                reads its answer. `print`: the prompt comes after `summarizeArgs`, the
+                text comes on the agent's input, and the answer is all of its output.
+                `agyStreamJson`: the prompt and the text come on the input as one
+                message of agy's `--input-format stream-json`, and the answer is the
+                `response` of the `result` event of `--output-format stream-json`. Use
+                it for an agent that does not read its input in its print mode.
               '';
             };
 

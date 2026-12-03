@@ -55,15 +55,6 @@ object Danger:
   */
 final case class Summary(danger: Danger, files: Help, network: Help, system: Help, use: Help, harm: Vector[Help])
 
-/** The name of a mode, as the user types it (modes.nix): `open-network`. */
-object ModeName extends TextNewtype:
-  /** The mode of `<agent>` itself. */
-  val sandbox: ModeName = ModeName("sandbox")
-
-  /** The mode without the sandbox (sandbox.nix, not modes.nix). */
-  val unsandboxed: ModeName = ModeName("unsandboxed")
-type ModeName = ModeName.Type
-
 /** The files that the agent reads in a mode (`files` in modes.nix). */
 enum Files derives upickle.default.Reader:
   /** The project, read-write. */

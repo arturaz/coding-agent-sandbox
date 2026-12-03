@@ -17,6 +17,7 @@ object Main extends ScriptApp:
     Subcommand.machine(CommandName("agent-open-url"), Help("open a login URL of a coding agent in the user's browser"), agentsandbox.open_url.Main.program, agentsandbox.open_url.Main.command),
     Subcommand.withSettings(CommandName("agent-mode"), Help("start a coding agent in one of its modes, and tell when to use each"), agentsandbox.mode.Main.program, agentsandbox.mode.Main.readConfig, agentsandbox.mode.Main.spec),
     Subcommand.machine(CommandName("agent-unsandboxed"), Help("run a coding agent without its sandbox, after the user types CONFIRM"), agentsandbox.unsandboxed.Main.program, agentsandbox.unsandboxed.Main.command),
+    Subcommand.withSettings(CommandName("agent-summarize"), Help("ask the coding agents in a set order, or one of them, about a text (nix/module/summarize.nix)"), agentsandbox.summarize.Main.program, agentsandbox.summarize.Main.readConfig, agentsandbox.summarize.Main.spec),
     Subcommand.machine(CommandName("agent-move-settings"), Help("move a coding agent's settings into the home of its sandbox"), agentsandbox.move_settings.Main.program, agentsandbox.move_settings.Main.command)
   )
 
