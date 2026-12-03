@@ -443,10 +443,11 @@ input updates it.
 
 The agent does not get the display or the pasteboard, thus it cannot read the
 clipboard. `programs.agent-sandbox.clipboardImages = true` gives it only the images of
-the clipboard, so that you can paste a screenshot into Claude Code (Ctrl+V on Linux).
+the clipboard, so that you can paste a screenshot into Claude Code or agy (Ctrl+V on
+Linux).
 
-In the sandbox, the agent gets the command with which Claude Code reads an image
-(`clipboardClient` in `nix/module/sandbox.nix`). It sends the request to
+In the sandbox, the agent gets the commands with which the agents read an image
+(`clipboardClient` in `nix/module/sandbox.nix`). They send the request to
 `agent-clipboard-images`, which runs outside the sandbox. It never gives the text of
 the clipboard. Thus the agent cannot read a password that you copied.
 `Clipboard` in `scala/mains/AgentSandbox.scala` says how the request gets out of the
@@ -454,7 +455,10 @@ sandbox. The install sandbox does not get it.
 
 - **Linux (Wayland).** The agent's `wl-paste` (`nix/module/inside/wl-paste.sh`) knows only
   the two commands with which Claude Code reads an image: `wl-paste --list-types` and
-  `wl-paste --type image/<type>`. `agent-clipboard-images`
+  `wl-paste --type image/<type>`. The agent's `xclip` (`nix/module/inside/xclip.sh`) knows
+  only the two commands with which agy reads an image when `WAYLAND_DISPLAY` is unset:
+  `xclip -selection clipboard -t TARGETS -o` and
+  `xclip -selection clipboard -t image/<type> -o`. `agent-clipboard-images`
   (`nix/module/outside/clipboard-images-linux.sh`) runs your `wl-paste`, and gives only the
   types PNG, JPEG, WebP, GIF and BMP.
 - **macOS.** Seatbelt keeps the agent from the pasteboard (`seatbeltRules` in

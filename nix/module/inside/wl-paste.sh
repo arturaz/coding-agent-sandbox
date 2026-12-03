@@ -14,11 +14,4 @@ else
   exit 1
 fi
 
-# A file, not a variable: an image has bytes that a variable cannot hold.
-answer=$(mktemp)
-trap 'rm -f "$answer"' EXIT
-if ! clipboard_request "$request" "$answer"; then
-  echo "wl-paste: the clipboard has no image of this type." >&2
-  exit 1
-fi
-cat "$answer"
+clipboard_print "$request" wl-paste

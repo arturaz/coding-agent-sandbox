@@ -1,11 +1,12 @@
 # Outside the sandbox, Linux: agent-clipboard-images (`clipboardImages` in
 # sandbox.nix).
-# socat runs it for each request of the agent's wl-paste (wl-paste.sh). It reads one
-# line: `list`, or an image type. For `list`, it writes the image types that the
-# clipboard has. For an image type, it writes the image, if the clipboard has that
-# type. It never writes the text or the other types of the clipboard.
+# socat runs it for each request of the agent's wl-paste (wl-paste.sh) or xclip
+# (xclip.sh). It reads one line: `list`, or an image type. For `list`, it writes the
+# image types that the clipboard has. For an image type, it writes the image, if the
+# clipboard has that type. It never writes the text or the other types of the
+# clipboard.
 # socat sends its error output to the agent too (`EXEC:...,stderr`), thus all errors
-# go to /dev/null. When it writes nothing, the agent's wl-paste fails.
+# go to /dev/null. When it writes nothing, the agent's command fails.
 
 IFS= read -r request || exit 0
 

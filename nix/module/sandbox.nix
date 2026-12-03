@@ -21,8 +21,9 @@
 # sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
 # sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
 # In each, `xdg-open` opens only the login pages of the agent in the user's browser
-# (agent-open-url). With `programs.agent-sandbox.clipboardImages`, `wl-paste` (Linux) or
-# `osascript` (macOS) gets the images of the user's clipboard (agent-clipboard-images). `agent-denials` shows the requests that nono's proxy refused, from
+# (agent-open-url). With `programs.agent-sandbox.clipboardImages`, `wl-paste` and
+# `xclip` (Linux) or `osascript` (macOS) get the images of the user's clipboard
+# (agent-clipboard-images). `agent-denials` shows the requests that nono's proxy refused, from
 # nono's audit (`Nono` in agent-sandbox).
 {
   config,
@@ -129,31 +130,42 @@ let
     ${lib.optionalString isDarwin ''ln -s ${lib.getExe xdgOpen} "$out/bin/open"''}
   '';
 
-  # How long the agent's wl-paste waits for the image (`clipboardImages`). It is the
-  # time that Claude Code waits for it.
+  # How long the agent's clipboard command waits for the image (`clipboardImages`). It
+  # is the time that Claude Code waits for it.
   clipboardWait = 30;
 
-  # The agent's command that reads an image of the clipboard (`clipboardImages`): on
-  # Linux `wl-paste`, on macOS `osascript`, the commands with which Claude Code reads
-  # it. It gets only an image, from clipboardReceiver outside the sandbox
-  # (clipboard-request.sh, wl-paste.sh, osascript.sh).
-  clipboardClient = pkgs.writeShellApplication {
-    name = if isDarwin then "osascript" else "wl-paste";
+  # A clipboard command in the sandbox that reads an image from clipboardReceiver
+  # outside the sandbox (clipboard-request.sh).
+  clipboardCommand =
+    name: script:
+    pkgs.writeShellApplication {
+      inherit name;
 
-    runtimeInputs = [
-      pkgs.socat
-      pkgs.coreutils
-    ];
+      runtimeInputs = [
+        pkgs.socat
+        pkgs.coreutils
+      ];
 
-    runtimeEnv = {
-      CLIPBOARD_SOCKET = sockets.clipboard;
-      CLIPBOARD_WAIT = toString clipboardWait;
+      runtimeEnv = {
+        CLIPBOARD_SOCKET = sockets.clipboard;
+        CLIPBOARD_WAIT = toString clipboardWait;
+      };
+
+      text = builtins.readFile ./inside/clipboard-request.sh + builtins.readFile script;
     };
 
-    text =
-      builtins.readFile ./inside/clipboard-request.sh
-      + builtins.readFile (if isDarwin then ./inside/osascript.sh else ./inside/wl-paste.sh);
-  };
+  # The directory with the agent's clipboard commands (`clipboardImages`): on Linux
+  # `wl-paste` (wl-paste.sh) and `xclip` (xclip.sh), on macOS `osascript`
+  # (osascript.sh). They get only images, from clipboardReceiver outside the sandbox.
+  clipboardClient =
+    if isDarwin then
+      clipboardCommand "osascript" ./inside/osascript.sh
+    else
+      pkgs.runCommand "agent-clipboard" { } ''
+        mkdir -p "$out/bin"
+        ln -s ${lib.getExe (clipboardCommand "wl-paste" ./inside/wl-paste.sh)} "$out/bin/wl-paste"
+        ln -s ${lib.getExe (clipboardCommand "xclip" ./inside/xclip.sh)} "$out/bin/xclip"
+      '';
 
   # Outside the sandbox, gives the agent's clipboardClient only the images of the
   # user's clipboard: on Linux from wl-paste (clipboard-images-linux.sh), on macOS
@@ -1007,12 +1019,12 @@ in
 
       description = ''
         Whether the agent can read the images of your clipboard, for example to paste
-        a screenshot into Claude Code. On Linux (Wayland), the agent's `wl-paste`
-        gets only images (PNG, JPEG, WebP, GIF, BMP). On macOS, the agent's
-        `osascript` runs only the scripts with which Claude Code reads a PNG image.
-        The agent never gets the text of the clipboard. It can read the image in the
-        clipboard at any time, not only when you paste it. Thus do not copy an image
-        with secrets when an agent runs.
+        a screenshot into Claude Code or agy. On Linux (Wayland), the agent's
+        `wl-paste` and `xclip` get only images (PNG, JPEG, WebP, GIF, BMP). On macOS,
+        the agent's `osascript` runs only the scripts with which Claude Code reads a
+        PNG image. The agent never gets the text of the clipboard. It can read the
+        image in the clipboard at any time, not only when you paste it. Thus do not
+        copy an image with secrets when an agent runs.
       '';
     };
 

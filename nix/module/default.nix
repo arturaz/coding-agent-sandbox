@@ -36,8 +36,8 @@
 # in the sandbox, thus the agent can change what it does or not run it. A check
 # that keeps something from the agent goes into a script in `outside/`.
 # - inside/java-network.sh: the Java programs' home and proxy.
-# - inside/clipboard-request.sh, inside/wl-paste.sh, inside/osascript.sh: the agent's
-#   commands that read the images of the clipboard
+# - inside/clipboard-request.sh, inside/wl-paste.sh, inside/xclip.sh,
+#   inside/osascript.sh: the agent's commands that read the images of the clipboard
 #   (`programs.agent-sandbox.clipboardImages`).
 # - inside/seccomp.py: Linux: no user namespaces, no input into the terminal.
 # - outside/clipboard-images-linux.sh, outside/clipboard-images-macos.sh: they give
