@@ -98,8 +98,8 @@ let
     '';
   };
 
-  # macOS: runs in the sandbox before the agent. It gives the Java programs the agent's
-  # home and nono's proxy (`Backend.Seatbelt` in agent-sandbox).
+  # Runs in the sandbox before the agent. It gives the Java programs the agent's home
+  # and nono's proxy (`Config.javaNetwork` in agent-sandbox).
   javaNetwork = pkgs.writeShellApplication {
     name = "java-network";
 
@@ -456,13 +456,14 @@ let
           else
             "Project";
 
+        javaNetwork = lib.getExe javaNetwork;
+
         backend =
           if isDarwin then
             {
               "$type" = "Seatbelt";
               env = lib.getExe' pkgs.coreutils "env";
               tmp = sandboxSettings.darwinTmp sandboxHome;
-              javaNetwork = lib.getExe javaNetwork;
               socketDirs = sandboxSettings.darwinSocketDirs sandboxHome;
               inherit projectState;
             }

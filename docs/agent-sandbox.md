@@ -214,9 +214,12 @@ For these rules, nono decrypts the HTTPS traffic with a certificate authority of
 own, and sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` to it. Nix
 reads `NIX_SSL_CERT_FILE` first, thus the sandbox does not keep that variable.
 
-Java programs (coursier, scala-cli, Bloop, Metals) do not use the proxy. On Linux, they
-thus reach no network with nono. To download Scala libraries or a JVM there, start the
-agent in its open-network mode. On macOS, they use the proxy (see [macOS](#macos)).
+Java programs (coursier, scala-cli, Bloop, Metals) do not read `HTTPS_PROXY` or
+`SSL_CERT_FILE`. Before the agent starts, `nix/module/java-network.sh` gives them
+nono's proxy, its user and password, and a truststore with nono's certificate
+authority (through `JDK_JAVA_OPTIONS`, `CS_MAVEN_HOME` and `SCALA_CLI_CONFIG`).
+Thus they download through the proxy in all modes, with the same domains as the
+other programs.
 
 The proxy refuses other domains (HTTP status 403), or first asks you (see
 [Approve a domain](#approve-a-domain)). Thus Claude Code's WebFetch works only for
@@ -229,10 +232,9 @@ To give one session all of the network, start the agent in its open-network mode
 (for example, `claude-mode open-network`). The agent is still in the sandbox, and
 still in nono, in the network of your machine. Thus the session has an audit too
 (`agent-denials`). nono's proxy allows all domains there,
-and nono does not limit the other connections (`--sandbox-policy external`). Java
-programs, which do not use the proxy, thus connect directly. `Network` in
-`scala/mains/AgentSandbox.scala` says why nono does not limit the network
-there.
+and nono does not limit the other connections (`--sandbox-policy external`). Programs
+that do not use the proxy thus connect directly. `Network` in
+`scala/mains/AgentSandbox.scala` says why nono does not limit the network there.
 
 A login in the browser comes back to the agent on `localhost`. With nono's `isolate`,
 your browser cannot reach the agent's loopback network. Thus `agent-open-url` opens
@@ -759,10 +761,10 @@ Without the settings of your home, the agent asks you to log in again (see
 
 To install a program for the agents (for example, `metals-mcp` for a Scala project), install
 it in the sandbox's home. `npm install --global` does not work in the sandbox: its
-directories are the [installs](#installs-and-updates), which are read-only. Java programs reach the network only with the open network
-(see [The network](#the-network)), thus in a terminal, run `agent-shell-mode open-network`
-and in its shell, run `cs install metals-mcp`. A `! cs install metals-mcp` in Claude
-Code fails: it runs in the agent's sandbox. Then restart the agent.
+directories are the [installs](#installs-and-updates), which are read-only. To
+install a program from a domain that the list does not have, run
+`agent-shell-mode open-network` in a terminal, and install it there (for example,
+`cs install metals-mcp`). Then restart the agent.
 
 To start again from an empty home, stop all agents and delete `programs.agent-sandbox.home`.
 
@@ -841,16 +843,13 @@ The differences from Linux:
   `127.0.0.1` does not work. For each server in `tcp`, socat listens on your
   `127.0.0.1:<localPort>`, outside the sandbox. Your other programs can connect to it
   too. The open-network mode has the same Seatbelt rule.
-- **Java.** Java programs do not use `HTTPS_PROXY`, and Seatbelt refuses their
-  connection to the proxy at `127.0.0.1` (they use an IPv6 socket for it). Thus
-  agent-sandbox gives nono's proxy a free port, and socat outside the sandbox forwards
-  that port from `::1` to `127.0.0.1`. In the sandbox, before the agent,
-  `nix/module/java-network.sh` gives the Java programs the proxy at `::1`, its user
-  and password, and a truststore with nono's certificate authority. Thus coursier,
-  scala-cli and Metals download through the proxy, in all modes, with the same domains
-  as the other programs. scala-cli writes the script that starts Bloop into your
-  temporary directory of macOS, not into `TMPDIR`. A Seatbelt rule (`seatbeltRules` in
-  `network.nix`) lets the agent use only files with that script's name there.
+- **Java.** Seatbelt refuses Java's connection to the proxy at `127.0.0.1` (Java
+  uses an IPv6 socket for it). Thus agent-sandbox gives nono's proxy a free port,
+  and socat outside the sandbox forwards that port from `::1` to `127.0.0.1`.
+  `nix/module/java-network.sh` then gives Java programs the proxy at `::1`.
+  scala-cli writes the script that starts Bloop into your temporary directory of
+  macOS, not into `TMPDIR`. A Seatbelt rule (`seatbeltRules` in `network.nix`)
+  lets the agent use only files with that script's name there.
 - **The system.** The system mode runs the commands of macOS (`darwin` in
   `nix/module/host-commands.nix`): `launchctl`, `log`, `ps`, `lsof`,
   `netstat`, `ifconfig`, `df`, `diskutil`, `vm_stat`, `uptime`, `sw_vers`. With

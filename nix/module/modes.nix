@@ -222,7 +222,7 @@ in
       open-network = {
         network = "open";
         nix = true;
-        use = "the login, or a download from a domain that the list does not have (Java programs).";
+        use = "the login, or a download from a domain that the list does not have.";
       };
 
       nix = {

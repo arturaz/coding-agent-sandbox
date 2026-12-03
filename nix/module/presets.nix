@@ -6,10 +6,6 @@
 # one only for a reason. Each domain gets only the requests that the agents need
 # (`allow`, `readOnly`, lib.nix). Add a method or a path only when a request fails
 # (HTTP status 403 from the proxy).
-#
-# Java programs (coursier, scala-cli, Bloop, Metals) do not use the proxy
-# (HTTPS_PROXY), thus with nono they reach no network. They download only in the
-# open-network mode.
 { config, lib, ... }:
 let
   cfg = config.programs.agent-sandbox.presets;
@@ -83,8 +79,7 @@ let
       default = false;
       description = "Maven Central, read-only.";
 
-      # What the agents read there (for example, the releases of a library). The Java
-      # build tools do not use the proxy, thus they do not download from it.
+      # Scala and Java libraries, and their releases.
       domains = {
         "repo1.maven.org" = readOnly;
         "repo.maven.apache.org" = readOnly;

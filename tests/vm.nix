@@ -136,6 +136,7 @@ pkgs.testers.runNixOSTest {
     environment.systemPackages = [
       commands
       pkgs.git
+      pkgs.jdk_headless
     ];
 
     # For the mode `remote`.

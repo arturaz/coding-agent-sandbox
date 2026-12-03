@@ -28,7 +28,7 @@
 # - lib.nix: the access to a domain (all requests, or only some).
 # - home-paths.nix: the paths of the user's home (`~/...`) in the settings.
 # - sandbox-settings.nix: what all agents get (paths, environment, network domains).
-# - java-network.sh: macOS, in the sandbox: the Java programs' home and proxy.
+# - java-network.sh: in the sandbox: the Java programs' home and proxy.
 # - seccomp.py: Linux, in the sandbox: no user namespaces, no input into the terminal.
 {
   config,

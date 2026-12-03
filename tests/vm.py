@@ -193,6 +193,22 @@ with subtest("nono's proxy refuses a domain that is not listed"):
     out = machine.succeed(shell("curl -sS https://example.com 2>&1 || true"))
     assert "403" in out, f"curl did not get 403 from the proxy: {out}"
 
+with subtest("Java programs use nono's proxy and trust its CA"):
+    machine.succeed(shell("grep -q '<host>127.0.0.1</host>' \"$CS_MAVEN_HOME/settings.xml\""))
+    machine.succeed(shell("grep -q 'javax.net.ssl.trustStore=' \"$SCALA_CLI_CONFIG\""))
+    machine.succeed(shell("keytool -list -keystore \"$CS_MAVEN_HOME/truststore.p12\" -storepass changeit -alias nono-session-ca"))
+    java_check = (
+        "import java.net.*;\n"
+        "public class Check {\n"
+        "  public static void main(String[] args) throws Exception {\n"
+        "    try { new URI(\"https://example.com\").toURL().openConnection().getInputStream(); }\n"
+        "    catch (Exception e) { System.out.println(e); }\n"
+        "  }\n"
+        "}\n"
+    )
+    out = machine.succeed(shell(f"cat > /tmp/Check.java <<'EOF'\n{java_check}EOF\njava /tmp/Check.java"))
+    assert "403" in out, f"Java did not get 403 from the proxy: {out}"
+
 with subtest("only a mode with nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket"))

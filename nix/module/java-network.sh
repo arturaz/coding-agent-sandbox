@@ -1,30 +1,36 @@
-# macOS: runs in the sandbox before the agent (its arguments). It gives the Java
-# programs the agent's home, its temporary directory and nono's proxy, then runs the
-# agent. See `Backend.Seatbelt` in agent-sandbox.
+# Runs in the sandbox before the agent (its arguments). It gives the Java programs
+# the agent's home, its temporary directory and nono's proxy, then runs the agent.
 #
 # A Java program finds its home in the user database, not in HOME, and its temporary
-# directory in the system, not in TMPDIR (the sandbox refuses both). nono removes
-# JAVA_TOOL_OPTIONS from the environment. Thus the `java` launcher gets the options
-# in JDK_JAVA_OPTIONS, from an argument file (`@<file>`): its note on each start then
-# shows only the file, not the proxy's password.
+# directory in the system, not in TMPDIR (on macOS, the sandbox refuses both). nono
+# removes JAVA_TOOL_OPTIONS from the environment. Thus the `java` launcher gets the
+# options in JDK_JAVA_OPTIONS, from an argument file (`@<file>`): its note on each
+# start then shows only the file, not the proxy's password.
 #
 # scala-cli is a GraalVM native program, which does not read JDK_JAVA_OPTIONS. It gets
 # its properties in `java.properties` of a copy of its settings for this session
-# (SCALA_CLI_CONFIG). Its file watcher (swoval) puts its native library into
+# (SCALA_CLI_CONFIG). On macOS, its file watcher (swoval) puts its native library into
 # `swoval.tmpdir`. Not into the system's temporary directory: the user's own programs
 # load the library from there, outside the sandbox.
 #
 # Java programs do not use HTTPS_PROXY. nono gives each session its own proxy port,
 # password and certificate authority (CA). Thus this runs in each session:
-# - Java connects to the proxy at ::1, not at 127.0.0.1 (Seatbelt refuses Java's
-#   IPv6 socket to 127.0.0.1). socat outside the sandbox forwards it.
+# - On Linux, Java connects to the proxy at 127.0.0.1. On macOS, Java connects at ::1
+#   (Seatbelt refuses Java's IPv6 socket to 127.0.0.1, and socat outside the sandbox
+#   forwards it).
 # - The proxy decrypts HTTPS with its CA. A truststore with the CAs of the JDK and
 #   nono's CA lets Java trust it. scala-cli gets it in its properties.
 # - coursier (in scala-cli and Metals) reads the proxy's user and password from
 #   settings.xml in CS_MAVEN_HOME. It then lets the JDK send them to the proxy.
 # A failure gives a warning, and the agent starts all the same.
 
-base="$TMPDIR/java-network"
+tmp="${TMPDIR:-/tmp}"
+is_darwin=0
+if [[ $(uname -s) == Darwin ]]; then
+  is_darwin=1
+fi
+
+base="$tmp/java-network"
 dir="$base/$$"
 
 # The directories of old sessions. nono's CA is valid for a day.
@@ -35,11 +41,14 @@ fi
 umask 077
 mkdir -p "$dir"
 options="$dir/java-options"
-printf '"-Duser.home=%s"\n"-Djava.io.tmpdir=%s"\n' "$HOME" "$TMPDIR" >"$options"
+printf '"-Duser.home=%s"\n"-Djava.io.tmpdir=%s"\n' "$HOME" "$tmp" >"$options"
 export JDK_JAVA_OPTIONS="@$options"
 
-# scala-cli's properties (`scalaCliSettings`). `proxy` adds the truststore.
-scala_cli_properties=("swoval.tmpdir=$TMPDIR")
+# scala-cli's properties (`scala_cli_settings`). `proxy` adds the truststore.
+scala_cli_properties=()
+if (( is_darwin )); then
+  scala_cli_properties+=("swoval.tmpdir=$tmp")
+fi
 
 warn() {
   printf 'java-network: %s\n' "$1" >&2
@@ -121,6 +130,11 @@ proxy() {
     no_network "The proxy's user or password has characters that settings.xml cannot hold."
     return 0
   fi
+  local proxy_host="127.0.0.1"
+  if (( is_darwin )); then
+    proxy_host="::1"
+  fi
+
   # <protocol>: the protocol of the proxy itself (HTTP). coursier gives the password only
   # for a request of that protocol.
   cat >"$dir/settings.xml" <<EOF || return 1
@@ -128,7 +142,7 @@ proxy() {
   <proxies>
     <proxy>
       <protocol>http</protocol>
-      <host>::1</host>
+      <host>$proxy_host</host>
       <port>$port</port>
       <username>$user</username>
       <password>$password</password>
@@ -140,9 +154,9 @@ EOF
   # `jdk.http.auth.tunneling.disabledSchemes`: the JDK sends the proxy's password
   # (Basic) for HTTPS only without Basic there.
   cat >>"$options" <<EOF || return 1
--Dhttps.proxyHost=::1
+-Dhttps.proxyHost=$proxy_host
 -Dhttps.proxyPort=$port
--Dhttp.proxyHost=::1
+-Dhttp.proxyHost=$proxy_host
 -Dhttp.proxyPort=$port
 -Dhttps.proxyUser=$user
 -Dhttps.proxyPassword=$password
@@ -161,13 +175,14 @@ EOF
 # settings that other users can read. Changes to the copy (`scala-cli config`) stay in
 # this session.
 scala_cli_settings() {
-  if [[ -z ${SCALA_CLI_CONFIG:-} ]]; then
+  if (( ${#scala_cli_properties[@]} == 0 )); then
     return 0
   fi
+  local source="${SCALA_CLI_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/scala-cli/secrets/config.json}"
   local settings="$dir/scala-cli/config.json"
   local current='{}'
-  if [[ -f $SCALA_CLI_CONFIG ]]; then
-    current=$(cat "$SCALA_CLI_CONFIG") || return 1
+  if [[ -f $source ]]; then
+    current=$(cat "$source") || return 1
   fi
   mkdir -p "$dir/scala-cli" || return 1
   jq '.java.properties = ((.java.properties // []) + $ARGS.positional)' \

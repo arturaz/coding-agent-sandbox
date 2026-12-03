@@ -90,8 +90,8 @@ enum Network derives upickle.default.Reader:
 
   /** All of the network. nono still runs, so the session has an audit. Its proxy
     * allows all domains. On Linux, the agent is in the host's network, and nono does
-    * not limit the other connections (`--sandbox-policy external`), thus Java programs,
-    * which do not use the proxy, connect directly. nono's Landlock rules cannot let a
+    * not limit the other connections (`--sandbox-policy external`), thus programs that
+    * do not use the proxy connect directly. nono's Landlock rules cannot let a
     * program listen on a random port (port 0), and its seccomp filter refuses UDP, and
     * with it DNS. On macOS, `--sandbox-policy` does not exist: Seatbelt still lets the
     * agent connect only to the proxy and to the forwarded ports.
@@ -289,17 +289,14 @@ enum Backend derives upickle.default.Reader:
     * 127.0.0.1 goes through an IPv6 socket (to ::ffff:127.0.0.1), which Seatbelt
     * refuses. Seatbelt lets the agent connect to the proxy's port at ::1. Thus nono's
     * proxy gets a port that agent-sandbox selects (`--proxy-port`), and socat outside
-    * the sandbox forwards that port from ::1 to 127.0.0.1. `javaNetwork` then gives the
-    * Java programs the proxy at ::1.
+    * the sandbox forwards that port from ::1 to 127.0.0.1. `Config.javaNetwork` then
+    * gives the Java programs the proxy at ::1.
     *
     * @param env
     *   env(1). It starts nono with only the agent's environment.
     * @param tmp
     *   The agent's TMPDIR, in `sandboxHome`. nono's profile does not let the agent write
     *   to /tmp or the user's TMPDIR, which other programs of the user use.
-    * @param javaNetwork
-    *   It runs in the sandbox before the agent, and gives the Java programs the agent's
-    *   home and nono's proxy (nix/module/java-network.sh).
     * @param socketDirs
     *   The directories in `sandboxHome` in which nono's profile lets the agent's
     *   programs make Unix sockets. nono ignores a directory that does not exist, thus
@@ -313,7 +310,6 @@ enum Backend derives upickle.default.Reader:
   case Seatbelt(
       env: os.Path,
       tmp: os.Path,
-      javaNetwork: os.Path,
       socketDirs: Vector[os.Path],
       projectState: Vector[ProjectState]
   )
@@ -501,6 +497,10 @@ final case class Config(
     hostCommands: Option[HostCommands],
     /** None: a request to a domain that is not listed fails (403) without a question. */
     approval: Option[Approval],
+    /** Runs in the sandbox before the agent, and gives the Java programs the agent's
+      * home and nono's proxy (nix/module/java-network.sh).
+      */
+    javaNetwork: os.Path,
     backend: Backend
 ) derives upickle.default.Reader
 
@@ -923,7 +923,7 @@ object Main:
     val forNono =
       CliWord.of("--tmpfs", nonoHome, "--setenv", "HOME", nonoHome, "--setenv", "XDG_STATE_HOME", nonoHome / "state") ++
         CliWord.of("--bind", config.nono.state, nonoHome / "state" / "nono", "--ro-bind", s.profile, profile)
-    val program = CliWord.of(b.seccomp) ++ s.program
+    val program = CliWord.of(b.seccomp, config.javaNetwork) ++ s.program
     // The command that bwrap runs.
     val agent = config.network match
       case Network.Listed => forwardOutside(nono(s, profile, Vector.empty, forwardInside(program)))
@@ -1037,7 +1037,7 @@ object Main:
         nonoStateEnv(config.nono).unwrap
     )
     val agent =
-      CliWord.of(b.env, "-i") ++ env.assignments ++ nono(s, s.profile, options, CliWord.of(b.javaNetwork) ++ s.program)
+      CliWord.of(b.env, "-i") ++ env.assignments ++ nono(s, s.profile, options, CliWord.of(config.javaNetwork) ++ s.program)
     // socat outside the sandbox, from `listen` to `to`.
     def outside(listen: String, to: String, next: Vector[CliWord]): Vector[CliWord] =
       inBackground(
