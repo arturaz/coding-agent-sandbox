@@ -44,6 +44,8 @@
 #   the agent's clipboard commands only the images of the clipboard.
 # - outside/approval-dialog-linux.sh, outside/approval-dialog-macos.sh: the dialog of
 #   approvals.nix.
+# - outside/approval-paths-linux.sh, outside/approval-paths-macos.sh: the window of
+#   approvals.nix for the paths that "Always allow" covers.
 {
   config,
   lib,

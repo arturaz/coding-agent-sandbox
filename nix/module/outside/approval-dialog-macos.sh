@@ -1,18 +1,22 @@
-# macOS: asks the user with a dialog (approvals.nix). Arguments: the seconds that it
-# waits, the title, the text. Prints `deny`, `once` or `session`. "Deny" is the
-# default button: Return denies. Without an answer, it prints `deny`.
+# macOS: asks the user with a list in a dialog (approvals.nix): a dialog with buttons
+# has at most three. Arguments: the seconds that it waits, the title, the text. Prints
+# the word of the choice (`Answer` in agent-approve). "Deny" is the default choice, and
+# Cancel denies. Without an answer in time, it prints `deny`.
 seconds=$1
 title=$2
 text=$3
 
-answer=$(/usr/bin/osascript \
+answer=$(timeout "$seconds" /usr/bin/osascript \
   -e 'on run argv' \
-  -e 'display dialog (item 3 of argv) with title (item 2 of argv) buttons {"Deny", "Allow once", "Allow for this session"} default button "Deny" cancel button "Deny" with icon caution giving up after ((item 1 of argv) as integer)' \
+  -e 'set choices to {"Deny", "Deny for this session", "Always deny", "Allow for this session", "Always allow"}' \
+  -e 'choose from list choices with title (item 1 of argv) with prompt (item 2 of argv) default items {"Deny"} OK button name "Answer" cancel button name "Cancel"' \
   -e 'end run' \
-  "$seconds" "$title" "$text" 2>/dev/null || true)
+  "$title" "$text" 2>/dev/null || true)
 
 case "$answer" in
-  *"button returned:Allow once"*) echo once ;;
-  *"button returned:Allow for this session"*) echo session ;;
+  "Deny for this session") echo deny-session ;;
+  "Always deny") echo deny-always ;;
+  "Allow for this session") echo allow-session ;;
+  "Always allow") echo allow-always ;;
   *) echo deny ;;
 esac

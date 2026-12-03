@@ -18,15 +18,30 @@ let
         ];
       }
 
-      # A dialog that answers without a person: it allows allowed.test once, and
-      # denies the other domains. vm.py reads what it asked.
+      # A dialog that answers without a person: it allows allowed.test for the session,
+      # always allows always.test, always denies never.test, and denies the other
+      # domains. vm.py reads what it asked (the title has the method and the domain of
+      # an HTTPS request, or the domain and the port of another connection).
       {
+        # "Always allow" for always.test covers /a/**, the other paths only themselves.
+        programs.agent-sandbox.approvals.pathEditor = pkgs.writeShellApplication {
+          name = "test-approval-paths";
+          text = ''
+            case "$4" in
+              /a/*) echo "/a/**" ;;
+              *) echo "$4" ;;
+            esac
+          '';
+        };
+
         programs.agent-sandbox.approvals.dialog = pkgs.writeShellApplication {
           name = "test-approval-dialog";
           text = ''
-            echo "$3" >> /tmp/approval-asked
-            case "$3" in
-              *allowed.test*) echo once ;;
+            echo "$2" >> /tmp/approval-asked
+            case "$2" in
+              *allowed.test*) echo allow-session ;;
+              *always.test*) echo allow-always ;;
+              *never.test*) echo deny-always ;;
               *) echo deny ;;
             esac
           '';

@@ -599,7 +599,8 @@ let
                 settings = {
                   inherit name;
                   dialog = lib.getExe cfg.approvals.dialog;
-                  inherit (cfg.approvals) timeout;
+                  pathEditor = lib.getExe cfg.approvals.pathEditor;
+                  inherit (cfg.approvals) timeout remembered;
                 };
               });
 

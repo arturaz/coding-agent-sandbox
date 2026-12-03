@@ -1,0 +1,396 @@
+diff --git a/crates/nono-cli/src/proxy_runtime.rs b/crates/nono-cli/src/proxy_runtime.rs
+index 504fafb..b5b33ab 100644
+--- a/crates/nono-cli/src/proxy_runtime.rs
++++ b/crates/nono-cli/src/proxy_runtime.rs
+@@ -2498,10 +2498,19 @@ pub(crate) fn build_proxy_config_from_flags(
+     // Endpoint-restricted domains need filter allowlist access so the proxy
+     // can reach upstream after TLS interception (h2 checks the filter at
+     // connection setup, before per-stream route matching).
++    //
++    // Not a fallback route (`allow_domain` `*`): `*` in the allowlist would
++    // allow every host, also on the ports that the route does not intercept,
++    // without its endpoint policy. The proxy's route filter lets the fallback
++    // route's approved requests reach their upstream.
+     for route in &endpoint_routes {
+-        if let Some(hp) = route.upstream.strip_prefix("https://") {
+-            plain_hosts.push(hp.to_string());
+-        } else if let Some(hp) = route.upstream.strip_prefix("http://") {
++        let hp = route
++            .upstream
++            .strip_prefix("https://")
++            .or_else(|| route.upstream.strip_prefix("http://"));
++        if let Some(hp) = hp
++            && hp != "*"
++        {
+             plain_hosts.push(hp.to_string());
+         }
+     }
+@@ -2514,6 +2523,7 @@ pub(crate) fn build_proxy_config_from_flags(
+         for route in &routes {
+             if let Ok(parsed) = url::Url::parse(&route.upstream)
+                 && let Some(host) = parsed.host_str()
++                && host != "*"
+             {
+                 let default_port = if parsed.scheme() == "https" {
+                     443u16
+@@ -4147,6 +4157,50 @@ mod tests {
+         ));
+     }
+ 
++    #[test]
++    fn fallback_endpoint_route_does_not_allow_every_host() {
++        use nono::net_filter::FilterResult;
++
++        let proxy = ProxyLaunchOptions {
++            domain_filter: Some(DomainFilterIntent {
++                allow_domain: vec![crate::profile::AllowDomainEntry::Plain(
++                    "allowed.example.com".to_string(),
++                )],
++                ..Default::default()
++            }),
++            endpoint_filter: Some(crate::launch_runtime::EndpointFilterIntent {
++                routes: vec![crate::profile::AllowDomainEntry::WithEndpoints {
++                    domain: "*".to_string(),
++                    endpoints: vec![nono_proxy::config::EndpointRule {
++                        method: "GET".to_string(),
++                        path: "/**".to_string(),
++                    }],
++                    endpoint_policy: None,
++                }],
++            }),
++            ..approval_only_proxy_options()
++        };
++        let config = build_proxy_config_from_flags(&proxy).expect("fallback route config");
++        assert!(config.routes.iter().any(|route| route.prefix == "_ep_*"));
++        assert!(
++            !config
++                .allowed_hosts
++                .iter()
++                .any(|host| host.starts_with('*')),
++            "the fallback route's host must not be in the allowlist: {:?}",
++            config.allowed_hosts,
++        );
++        let filter = nono_proxy::filter::ProxyFilter::new_strict(&config.allowed_hosts);
++        assert_eq!(
++            filter.check_host_with_ips("allowed.example.com", &[]),
++            FilterResult::Allow,
++        );
++        assert!(matches!(
++            filter.check_host_with_ips("unknown.example.com", &[]),
++            FilterResult::DenyNotAllowed { .. },
++        ));
++    }
++
+     #[test]
+     fn test_build_proxy_config_network_audit_on_by_default() {
+         let proxy = ProxyLaunchOptions::default();
+diff --git a/crates/nono-proxy/src/route.rs b/crates/nono-proxy/src/route.rs
+index c27e7a7..11a44df 100644
+--- a/crates/nono-proxy/src/route.rs
++++ b/crates/nono-proxy/src/route.rs
+@@ -234,6 +234,10 @@ fn injection_mode_for_route(route: &RouteConfig) -> Option<NetworkAuditInjection
+ #[derive(Debug)]
+ pub struct RouteStore {
+     routes: HashMap<String, LoadedRoute>,
++    /// The plain `allow_domain` hosts (no endpoint rules). A fallback route
++    /// (upstream host `*`, see [`is_fallback_upstream`]) does not apply to
++    /// them: they keep their transparent tunnel.
++    plain_hosts: Option<nono::net_filter::HostFilter>,
+ }
+ 
+ impl RouteStore {
+@@ -494,7 +498,10 @@ impl RouteStore {
+             );
+         }
+ 
+-        Ok(Self { routes: loaded })
++        Ok(Self {
++            routes: loaded,
++            plain_hosts: None,
++        })
+     }
+ 
+     /// Create an empty route store (no routes configured).
+@@ -502,9 +509,54 @@ impl RouteStore {
+     pub fn empty() -> Self {
+         Self {
+             routes: HashMap::new(),
++            plain_hosts: None,
+         }
+     }
+ 
++    /// Gives the store the plain `allow_domain` hosts, which a fallback route
++    /// does not cover.
++    #[must_use]
++    pub fn with_plain_hosts(mut self, hosts: &[String]) -> Self {
++        self.plain_hosts = Some(nono::net_filter::HostFilter::new_strict(hosts));
++        self
++    }
++
++    /// Whether `route` applies to `normalised` (a normalised `host:port`).
++    ///
++    /// A fallback route (upstream host `*`) applies only to a host that no
++    /// other route and no plain `allow_domain` host covers. Thus a profile can
++    /// put every other host behind an `endpoint_policy` (for example, one
++    /// that asks the approval backend about each request), and the hosts that
++    /// it lists keep their own rules or their transparent tunnel.
++    fn route_applies(&self, route: &LoadedRoute, normalised: &str) -> bool {
++        let Some(pattern) = route.upstream_host_port.as_ref() else {
++            return false;
++        };
++        if !host_port_matches(pattern, normalised) {
++            return false;
++        }
++        !is_fallback_upstream(pattern) || !self.covered_without_fallback(normalised)
++    }
++
++    /// Whether a route that is not a fallback, or a plain `allow_domain` host,
++    /// covers `normalised`.
++    fn covered_without_fallback(&self, normalised: &str) -> bool {
++        let by_route = self.routes.values().any(|route| {
++            route
++                .upstream_host_port
++                .as_ref()
++                .is_some_and(|hp| !is_fallback_upstream(hp) && host_port_matches(hp, normalised))
++        });
++        let by_plain_host = self.plain_hosts.as_ref().is_some_and(|filter| {
++            normalised.rsplit_once(':').is_some_and(|(host, _)| {
++                filter
++                    .check_host(host.trim_start_matches('[').trim_end_matches(']'), &[])
++                    .is_allowed()
++            })
++        });
++        by_route || by_plain_host
++    }
++
+     /// Get a loaded route by normalised prefix, if configured.
+     #[must_use]
+     pub fn get(&self, prefix: &str) -> Option<&LoadedRoute> {
+@@ -529,12 +581,9 @@ impl RouteStore {
+     #[must_use]
+     pub fn is_route_upstream(&self, host_port: &str) -> bool {
+         let normalised = normalise_host_port(host_port);
+-        self.routes.values().any(|route| {
+-            route
+-                .upstream_host_port
+-                .as_ref()
+-                .is_some_and(|hp| host_port_matches(hp, &normalised))
+-        })
++        self.routes
++            .values()
++            .any(|route| self.route_applies(route, &normalised))
+     }
+ 
+     /// Return the first route matching `host:port`, or `None`.
+@@ -545,11 +594,8 @@ impl RouteStore {
+     pub fn lookup_by_upstream(&self, host_port: &str) -> Option<(&str, &LoadedRoute)> {
+         let normalised = normalise_host_port(host_port);
+         self.routes.iter().find_map(|(prefix, route)| {
+-            route
+-                .upstream_host_port
+-                .as_ref()
+-                .filter(|hp| host_port_matches(hp, &normalised))
+-                .map(|_| (prefix.as_str(), route))
++            self.route_applies(route, &normalised)
++                .then_some((prefix.as_str(), route))
+         })
+     }
+ 
+@@ -561,12 +607,7 @@ impl RouteStore {
+         let mut matches: Vec<_> = self
+             .routes
+             .iter()
+-            .filter(|(_, route)| {
+-                route
+-                    .upstream_host_port
+-                    .as_ref()
+-                    .is_some_and(|hp| host_port_matches(hp, &normalised))
+-            })
++            .filter(|(_, route)| self.route_applies(route, &normalised))
+             .map(|(prefix, route)| (prefix.as_str(), route))
+             .collect();
+         matches.sort_by_key(|(prefix, _)| *prefix);
+@@ -611,6 +652,11 @@ impl RouteStore {
+                         nono::net_filter::host_pattern_matches(pattern_host, &normalised_host)
+                             && (pattern_port == request_port
+                                 || (port == 80 && pattern_port == "443"))
++                            && (pattern_host != "*"
++                                || !self.covered_without_fallback(&format!(
++                                    "{normalised_host}:{request_port}"
++                                )) && !self
++                                    .covered_without_fallback(&format!("{normalised_host}:443")))
+                     })
+             })
+             .map(|(prefix, route)| (prefix.as_str(), route))
+@@ -623,13 +669,9 @@ impl RouteStore {
+     #[must_use]
+     pub fn has_intercept_route(&self, host_port: &str) -> bool {
+         let normalised = normalise_host_port(host_port);
+-        self.routes.values().any(|route| {
+-            route
+-                .upstream_host_port
+-                .as_ref()
+-                .is_some_and(|hp| host_port_matches(hp, &normalised))
+-                && route.requires_intercept
+-        })
++        self.routes
++            .values()
++            .any(|route| self.route_applies(route, &normalised) && route.requires_intercept)
+     }
+ 
+     /// Whether any configured route matching this authority requires HTTP/1.1.
+@@ -913,6 +955,15 @@ fn route_tls_config_key(route: &RouteConfig) -> Option<String> {
+ /// hostname wildcard grammar (see [`nono::net_filter::host_pattern_matches`])
+ /// for the host part, so route matching can never drift from network
+ /// allow/deny matching.
++/// Whether `pattern` (a route's upstream `host:port`) is a fallback: its host
++/// is the bare `*`. See [`RouteStore::route_applies`].
++#[must_use]
++pub(crate) fn is_fallback_upstream(pattern: &str) -> bool {
++    pattern
++        .rsplit_once(':')
++        .is_some_and(|(host, _)| host == "*")
++}
++
+ pub(crate) fn host_port_matches(pattern: &str, target: &str) -> bool {
+     if pattern == target {
+         return true;
+@@ -2803,4 +2854,103 @@ h56ZLEEqHfVWFhJWIKRSabtxYPV/VJyMv+lo3L0QwSKsouHs3dtF1zVQ
+             2
+         );
+     }
++
++    /// An `allow_domain` route for `domain` that intercepts (an endpoint rule).
++    fn endpoint_route(domain: &str) -> RouteConfig {
++        RouteConfig {
++            redeem_phantoms: Vec::new(),
++            prefix: format!("_ep_{domain}"),
++            upstream: format!("https://{domain}"),
++            credential_key: None,
++            inject_mode: Default::default(),
++            inject_header: "Authorization".to_string(),
++            credential_format: None,
++            path_pattern: None,
++            path_replacement: None,
++            query_param_name: None,
++            proxy: None,
++            env_var: None,
++            phantom_format: None,
++            endpoint_rules: vec![crate::config::EndpointRule {
++                method: "GET".to_string(),
++                path: "/**".to_string(),
++            }],
++            endpoint_policy: None,
++            tls_ca: None,
++            tls_client_cert: None,
++            tls_client_key: None,
++            oauth2: None,
++            aws_auth: None,
++            spiffe: None,
++            upgrades: vec![],
++            rate_limit: None,
++        }
++    }
++
++    #[tokio::test]
++    async fn test_fallback_route_covers_only_unlisted_hosts() -> Result<()> {
++        let routes = vec![
++            endpoint_route("*"),
++            endpoint_route("rules.test"),
++            endpoint_route("*.wild.test"),
++        ];
++        let store = RouteStore::load(&routes)
++            .await?
++            .with_plain_hosts(&["plain.test".to_string(), "*.plainwild.test".to_string()]);
++        let prefixes = |host_port: &str| -> Vec<String> {
++            store
++                .lookup_all_by_upstream(host_port)
++                .into_iter()
++                .map(|(prefix, _)| prefix.to_string())
++                .collect()
++        };
++
++        // A host that nothing else lists: only the fallback.
++        assert_eq!(prefixes("unlisted.test:443"), vec!["_ep_*"]);
++        assert!(store.is_route_upstream("unlisted.test:443"));
++        assert!(store.has_intercept_route("unlisted.test:443"));
++        assert_eq!(
++            store
++                .lookup_by_upstream("unlisted.test:443")
++                .map(|(p, _)| p),
++            Some("_ep_*")
++        );
++
++        // A host with its own route keeps only its own rules.
++        assert_eq!(prefixes("rules.test:443"), vec!["_ep_rules.test"]);
++        assert_eq!(prefixes("a.wild.test:443"), vec!["_ep_*.wild.test"]);
++
++        // A plain host keeps its transparent tunnel: no route at all.
++        for host_port in ["plain.test:443", "a.plainwild.test:443"] {
++            assert!(prefixes(host_port).is_empty(), "{host_port}");
++            assert!(!store.is_route_upstream(host_port), "{host_port}");
++            assert!(!store.has_intercept_route(host_port), "{host_port}");
++            assert!(store.lookup_by_upstream(host_port).is_none(), "{host_port}");
++        }
++
++        // The fallback's port is 443: other ports are not routes.
++        assert!(prefixes("unlisted.test:8443").is_empty());
++
++        // Plain HTTP: the same rule.
++        let forward = |host: &str| -> Vec<String> {
++            store
++                .lookup_forward_endpoint_candidates(host, 80)
++                .into_iter()
++                .map(|(prefix, _)| prefix.to_string())
++                .collect()
++        };
++        assert_eq!(forward("unlisted.test"), vec!["_ep_*"]);
++        assert_eq!(forward("rules.test"), vec!["_ep_rules.test"]);
++        assert!(forward("plain.test").is_empty());
++        Ok(())
++    }
++
++    #[tokio::test]
++    async fn test_fallback_route_without_plain_hosts() -> Result<()> {
++        let store = RouteStore::load(&[endpoint_route("*")]).await?;
++        assert!(store.is_route_upstream("any.test:443"));
++        assert!(is_fallback_upstream("*:443"));
++        assert!(!is_fallback_upstream("*.example.com:443"));
++        Ok(())
++    }
+ }
+diff --git a/crates/nono-proxy/src/server.rs b/crates/nono-proxy/src/server.rs
+index 0ea1d5d..1e9a6ab 100644
+--- a/crates/nono-proxy/src/server.rs
++++ b/crates/nono-proxy/src/server.rs
+@@ -1296,7 +1296,9 @@ pub async fn start_with_network_approval(
+     let route_store = if config.routes.is_empty() {
+         RouteStore::empty()
+     } else {
+-        RouteStore::load_with_registry(&config.routes, config.secret_registry.as_ref()).await?
++        RouteStore::load_with_registry(&config.routes, config.secret_registry.as_ref())
++            .await?
++            .with_plain_hosts(&config.allowed_hosts)
+     };
+     let route_hosts = route_store.route_upstream_hosts();
+     validate_no_proxy_route_conflicts(&config.no_proxy, &route_hosts)?;
+@@ -1417,7 +1419,18 @@ pub async fn start_with_network_approval(
+         ProxyFilter::new(&config.allowed_hosts)
+     }
+     .with_denied_hosts(&config.denied_hosts);
+-    let mut route_allowed_hosts: Vec<String> = route_hosts.iter().cloned().collect();
++    // A wildcard route upstream is `<pattern>:<port>`, and the host filter
++    // matches a pattern against the host only (`*.example.com`, `*`). The port
++    // is checked before: only a CONNECT to the route's port is intercepted.
++    // Without this, an intercepted request to a host of a wildcard route (also
++    // an approved request of a fallback route `*`) fails the upstream check.
++    let mut route_allowed_hosts: Vec<String> = route_hosts
++        .iter()
++        .map(|hp| match hp.rsplit_once(':') {
++            Some((host, _)) if host.contains('*') => host.to_string(),
++            _ => hp.clone(),
++        })
++        .collect();
+     route_allowed_hosts.extend(oauth_capture_store.host_ports());
+     let route_filter =
+         ProxyFilter::new_strict(&route_allowed_hosts).with_denied_hosts(&config.denied_hosts);

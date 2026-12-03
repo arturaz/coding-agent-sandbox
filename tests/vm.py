@@ -259,16 +259,44 @@ with subtest("a mode with ssh runs a command on its host, but ssh gets no option
     assert "remote" in out and "a test of ssh." in out, f"the mode is not in the help: {out}"
 
 with subtest("a domain that is not listed asks the dialog, but not in the home mode"):
-    # agent-approve's socket is in XDG_RUNTIME_DIR, which the subtest of ssh set.
-    out = machine.succeed(shell("curl -sS https://example.com 2>&1 || true"))
+    def curl_status(url: str, *args: str) -> str:
+        """A curl that prints the proxy's answer to CONNECT and the HTTP status."""
+        return f"curl -s -o /dev/null -w '%{{http_connect}}/%{{http_code}}\\n' {' '.join(args)} {url}; "
+
+    # agent-approve's socket is in XDG_RUNTIME_DIR, which the subtest of ssh set. nono
+    # decrypts HTTPS to a domain that is not listed, and asks about each method.
+    out = machine.succeed(shell(curl_status("https://example.com/some/path") + "true"))
     assert "403" in out, f"curl did not get 403 after the dialog denied: {out}"
-    machine.succeed("grep -q example.com:443 /tmp/approval-asked")
-    # The dialog allows it. The machine has no DNS, thus the connection still fails.
-    out = machine.succeed(shell("curl -sS https://allowed.test 2>&1 || true"))
+    machine.succeed("grep -qx 'agent-shell: GET example.com' /tmp/approval-asked")
+    # The dialog allows it for the session: the next GET does not ask, a POST asks. The
+    # machine has no DNS, thus the requests still fail, but not with 403.
+    script = curl_status("https://allowed.test/a") + curl_status("https://allowed.test/b") + curl_status("https://allowed.test/a", "-X POST")
+    out = machine.succeed(shell(script + "true"))
     assert "403" not in out, f"curl got 403 after the dialog allowed: {out}"
-    machine.succeed("grep -q allowed.test:443 /tmp/approval-asked")
+    machine.succeed("test $(grep -c 'GET allowed.test' /tmp/approval-asked) = 1")
+    machine.succeed("grep -qx 'agent-shell: POST allowed.test' /tmp/approval-asked")
+    # Another port: nono does not decrypt it, and asks about the domain and the port.
+    out = machine.succeed(shell(curl_status("https://example.com:8443") + "true"))
+    assert "403" in out, f"curl did not get 403 on another port: {out}"
+    machine.succeed("grep -qx 'agent-shell connects to example.com:8443' /tmp/approval-asked")
+    # An answer "always" goes into the file, and the next sessions do not ask again.
+    # "Always allow" covers the paths of the pattern that the path editor gives
+    # (/a/**): /a/y does not ask, /b asks again.
+    for _ in range(2):
+        out = machine.succeed(shell(curl_status("https://always.test/a/x") + curl_status("https://always.test/a/y") + "true"))
+        assert "403" not in out, f"curl got 403 after the dialog always allowed: {out}"
+        out = machine.succeed(shell(curl_status("https://never.test") + "true"))
+        assert "403" in out, f"curl did not get 403 after the dialog always denied: {out}"
+    machine.succeed("test $(grep -c always.test /tmp/approval-asked) = 1")
+    machine.succeed("test $(grep -c never.test /tmp/approval-asked) = 1")
+    out = machine.succeed(shell(curl_status("https://always.test/b?q=1") + "true"))
+    assert "403" not in out, f"curl got 403 after the dialog always allowed /b: {out}"
+    machine.succeed("test $(grep -c always.test /tmp/approval-asked) = 2")
+    remembered = machine.succeed("cat /home/alice/.local/state/agent-sandbox/approvals")
+    expected = "allow always.test:443 GET /a/**\ndeny never.test:443 GET\nallow always.test:443 GET /b\n"
+    assert remembered == expected, f"the remembered answers: {remembered!r}"
     machine.succeed("rm /tmp/approval-asked")
-    out = machine.succeed(shell("curl -sS https://allowed.test 2>&1 || true", mode="home", cwd="~"))
+    out = machine.succeed(shell(curl_status("https://allowed.test") + "true", mode="home", cwd="~"))
     assert "403" in out, f"the home mode did not get 403: {out}"
     machine.fail("test -e /tmp/approval-asked")
 

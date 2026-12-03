@@ -250,22 +250,82 @@ Log in to Codex and agy in their open-network mode.
 With `programs.agent-sandbox.approvals.enable` (`nix/module/approvals.nix`, on by
 default), a request to a domain that is not listed does not fail at once. nono's
 proxy holds it, and asks agent-approve (`scala/mains/AgentApprove.scala`) outside the
-sandbox through nono's approval webhook. agent-approve shows a dialog with the
-command, the project and the domain:
+sandbox through nono's approval webhook. agent-approve shows a dialog, with the
+command and the project.
 
-- **Deny** (the default button): the request fails with HTTP status 403.
-- **Allow once**: only this connection.
-- **Allow for this session**: all connections to this domain and port, until the
-  agent stops.
+- **HTTPS (port 443)**: nono decrypts the connection with its own CA, as for a domain
+  with request rules, and asks about each request. The title has the method and the
+  domain (`agy: POST play.google.com`), the text has the URL with its path and query.
+  An answer for the session or "Always deny" covers this method on this domain: a
+  `GET` that you allow does not let a `POST` through. "Always allow" covers the paths
+  that you give (see below).
+- **Another port**: nono does not decrypt the connection. It asks about the domain and
+  the port (`agy connects to example.com:8443`), and an answer covers all connections
+  to them. Plain HTTP (port 80) also asks only so, and then nono refuses the request:
+  its proxy cannot ask about a request of plain HTTP.
 
-On macOS, the dialog is a window of osascript. On Linux, it is a notification with
-buttons (notify-send). Without a notification server, it denies. Without an answer
-in `approvals.timeout` seconds, the proxy denies the request.
+The answers:
 
-An allowed domain gets all requests, without request rules (`readOnly`, `allow`).
-Thus the agent can send data to it. A prompt injection can make the agent ask for a
-domain of an attacker. Allow only a domain that you know, and that the work needs. To
-always allow a domain, add it to `programs.agent-sandbox.domains`.
+- **Deny** (the default): the request fails with HTTP status 403. The next request
+  asks again.
+- **Deny for this session**: all requests of the same scope fail, until the agent
+  stops.
+- **Always deny**: the same, also in all later sessions of all agents and projects.
+- **Allow for this session**: all requests of the same scope, until the agent stops.
+- **Always allow**: the same, also in all later sessions of all agents and projects.
+  For an HTTPS request, a second window asks for the paths that the answer covers. It
+  starts with the path of the request, without the query. `*` is any text in one
+  segment, `**` is zero or more segments: `/v1/**` covers `/v1` and all paths under
+  it, `/v1/*.json` covers `/v1/a.json`. The pattern must match the request. Cancel
+  denies the request. On Linux, this window is zenity. On macOS, it is a dialog of
+  osascript.
+
+On macOS, the dialog is a window of osascript with a list of the answers. On Linux,
+it is a notification with buttons (notify-send). Its text is escaped, because some
+notification servers show HTML in it. Without a notification server, it denies.
+Without an answer in `approvals.timeout` seconds, the proxy denies the request.
+
+The answers "always" go into the file `approvals.remembered`
+(`~/.local/state/agent-sandbox/approvals`), outside the sandbox. It is a file of this
+user on this machine: other machines do not get it, and it is not in the Nix settings.
+One line for each answer:
+
+```
+allow example.com:443 GET /v1/**
+deny example.com:443 POST
+deny example.com:8443
+```
+
+The first line covers the `GET` requests to the paths of its pattern, the second all
+`POST` requests, the third all requests and connections to the port. The last line
+that applies wins. You can change the file with an editor. To forget an answer,
+remove its lines: the next session asks again.
+
+nono applies an answer for the session to all paths of the method. Thus for a line
+with a pattern (not `/**`), agent-approve allows only the request, and nono asks it
+again for the next request. agent-approve then reads the file, and the dialog does
+not show.
+
+To keep a domain on all machines, add it to `programs.agent-sandbox.domains`, with
+request rules of the same form (`method`, `path`). Then it is listed: a request
+that its rules do not allow fails, without a dialog.
+
+The domains that the settings list keep their own request rules, or their tunnel
+without rules: they never ask. This needs a patch of nono
+(`packages/nono/fallback-route.patch`): the sandbox adds an `allow_domain` entry `*`
+with a rule that asks about each request (`fallback` in
+`scala/mains/AgentSandbox.scala`). Without the patch, nono applies that entry to the
+listed domains too, and a request that you allow still fails. The check
+`nono-fallback` (`tests/nono-fallback.nix`) tests the patch.
+
+Some programs do not trust nono's CA: they ignore `SSL_CERT_FILE` and the other
+variables, or they pin their certificates. Such a program fails on a domain that is
+not listed, also after you allow it. A listed domain without request rules still
+works for it.
+
+An allowed request goes out without request rules (`readOnly`, `allow`). Thus the
+agent can send data with it. A prompt injection can make the agent ask for a domain
+of an attacker. Allow only a request that you know, and that the work needs.
 
 The home mode, the install sandbox and the open-network mode do not ask. agent-approve
 listens on a socket of each session, in a directory that the agent cannot write
@@ -631,7 +691,8 @@ before the sandbox's `agy` in PATH. Then `agy` alone starts without the sandbox.
   - A TCP server in `tcp`. It gets all that the agent sends to it.
   - The Nix daemon, in a mode with `nix`. It builds outside the sandbox, and a build
     can get any URL (see [The Nix daemon](#the-nix-daemon)).
-  - A domain that you allow in a dialog (see [Approve a domain](#approve-a-domain)).
+  - A domain that you allow in a dialog, for the session or always (see
+    [Approve a domain](#approve-a-domain)).
   - The open-network mode. There, the agent can send data anywhere.
 
   Do not keep a plaintext secret in a project.

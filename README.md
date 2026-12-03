@@ -48,8 +48,9 @@ Also `agent-shell` (a shell in the same sandbox, to see what the agents see),
 `agent-summarize` (it asks the agents in a set order about the text on its input, see
 docs/agent-sandbox.md).
 
-When an agent connects to a domain that is not listed, a dialog asks you: deny it,
-allow it once, or allow it for the session (`programs.agent-sandbox.approvals`).
+When an agent sends a request to a domain that is not listed, a dialog shows its
+method and URL (for HTTPS) and asks you: deny it once, deny or allow it for the
+session, or always deny or allow it (`programs.agent-sandbox.approvals`).
 
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent

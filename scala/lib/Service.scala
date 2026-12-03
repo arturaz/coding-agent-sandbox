@@ -74,6 +74,12 @@ object Service:
   def parseConfig[A: upickle.default.Reader](command: Command[Unit], args: CliArgs): ScriptT[A] =
     parse(command, args).flatMap(c => readConfig[A](c.config))
 
+  /** As [[parseConfig]], for settings with paths in the user's home
+    * ([[readUserConfig]]).
+    */
+  def parseUserConfig[A: upickle.default.Reader](command: Command[Unit], args: CliArgs): ScriptT[A] =
+    parse(command, args).flatMap(c => readUserConfig[A](c.config))
+
   /** The settings in `file` (JSON), read as an `A`. */
   def readConfig[A: upickle.default.Reader](file: os.Path): ScriptT[A] =
     decodeConfig(file)(text => upickle.default.read[A](text))

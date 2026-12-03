@@ -743,12 +743,18 @@ object Main:
   /** `profile` with agent-approve as nono's approval backend for the network
     * (`Approval`): a request to a domain that is not listed asks it. A domain of
     * `deny_domain` and the requests that an endpoint rule refuses do not ask.
+    *
+    * HTTPS (port 443) to a domain that is not listed goes through `fallback`: nono
+    * decrypts it, and asks about each request, with its method and path. A connection
+    * to another port asks about the domain and the port only.
     */
   def withApproval(profile: ujson.Value, approval: NonoApproval): ujson.Value = profile match
     case ujson.Obj(fields) =>
       val backend = "agent-approve"
       val network = fields.get("network").flatMap(_.objOpt).map(_.toVector).getOrElse(Vector.empty)
+      val allowDomain = network.collectFirst { case ("allow_domain", ujson.Arr(entries)) => entries.toVector }.getOrElse(Vector.empty)
       val more = Vector(
+        "allow_domain" -> ujson.Arr.from(allowDomain :+ fallback),
         "approval_backends" -> ujson.Obj(
           backend -> ujson.Obj(
             "type" -> ujson.Str("webhook"),
@@ -758,9 +764,23 @@ object Main:
         ),
         "approval_defaults" -> ujson.Obj("backend" -> ujson.Str(backend))
       )
-      ujson.Obj.from(fields.toVector.filterNot(_._1 == "network") :+ ("network" -> ujson.Obj.from(network ++ more)))
+      val kept = network.filterNot((key, _) => more.exists(_._1 == key))
+      ujson.Obj.from(fields.toVector.filterNot(_._1 == "network") :+ ("network" -> ujson.Obj.from(kept ++ more)))
 
     case other => other
+
+  /** The `allow_domain` entry for all domains that the profile does not list
+    * (packages/nono/fallback-route.patch): each request asks the approval backend. Its
+    * rule matches each method and path, thus an answer for the session covers the
+    * request's method on its domain.
+    */
+  val fallback: ujson.Value = ujson.Obj(
+    "domain" -> ujson.Str("*"),
+    "endpoint_policy" -> ujson.Obj(
+      "approve" -> ujson.Arr(ujson.Obj("method" -> ujson.Str("*"), "path" -> ujson.Str("/**"))),
+      "default" -> ujson.Obj("decision" -> ujson.Str("deny"))
+    )
+  )
 
   /** Linux: where bubblewrap shows the directory of agent-approve's socket
     * (`Approval`), for nono. Read-only: the agent cannot put a socket of its own there.

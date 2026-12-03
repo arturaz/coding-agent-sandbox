@@ -1,6 +1,6 @@
 # The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
 # settings, settings that must fail, and on Linux a VM that runs the sandbox
-# (vm.nix).
+# (vm.nix) and one of nono's patch fallback-route.patch (nono-fallback.nix).
 {
   pkgs,
   home-manager,
@@ -303,5 +303,10 @@ in
   vm = import ./vm.nix {
     inherit pkgs mkAgentSandbox;
     inherit (self.lib) allAgents;
+  };
+
+  nono-fallback = import ./nono-fallback.nix {
+    inherit pkgs;
+    inherit (self.packages.${system}) nono;
   };
 }

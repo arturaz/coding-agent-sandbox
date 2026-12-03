@@ -196,16 +196,6 @@ type Place = Place.Type
 object ProxyDomain extends TextNewtype
 type ProxyDomain = ProxyDomain.Type
 
-/** An HTTP method: `GET`. */
-object HttpMethodName extends TextNewtype
-type HttpMethodName = HttpMethodName.Type
-
-/** The paths of a request that the proxy lets through: `*` is one segment, `**` is zero
-  * or more segments.
-  */
-object PathPattern extends TextNewtype
-type PathPattern = PathPattern.Type
-
 /** A TCP server that the agent reaches: `<host>:<port>`. */
 object TcpServer extends TextNewtype
 type TcpServer = TcpServer.Type

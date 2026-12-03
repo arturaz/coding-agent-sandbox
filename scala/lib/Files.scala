@@ -97,6 +97,15 @@ object Files:
   def writeOnly(file: os.Path, text: String): IO[Unit] =
     IO.blocking(scala.util.Using.resource(java.io.FileOutputStream(file.toIO))(_.write(text.getBytes("UTF-8"))))
 
+  /** Adds `text` at the end of `file`, and makes the file and the missing directories
+    * above it. The file opens with `O_APPEND` (`FileOutputStream`, not `os.write.append`:
+    * see `writeOnly`), thus a short write of two processes at the same time does not mix.
+    */
+  def append(file: os.Path, text: String): IO[Unit] = IO.blocking {
+    os.makeDir.all(file / os.up, perms = "rwx------")
+    scala.util.Using.resource(java.io.FileOutputStream(file.toIO, true))(_.write(text.getBytes("UTF-8")))
+  }
+
   /** `path` with every link resolved (as `realpath`), or `path` itself if it cannot be
     * (it does not exist).
     */
