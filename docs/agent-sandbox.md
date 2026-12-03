@@ -105,13 +105,14 @@ they are generic Linux programs.
 - **Some environment variables**: the list `keepEnv` in `nix/module/sandbox.nix`. The agent does
   not get D-Bus, the ssh agent, the keyring or the display. Thus it cannot start a
   program outside the sandbox through them. Also, Claude Code cannot paste images from
-  the clipboard.
+  the clipboard, except with `clipboardImages` (see
+  [Images from the clipboard](#images-from-the-clipboard)).
 
 The agent has its own process namespace and its own `/tmp`. It cannot see your other
 processes. When the agent stops, all that it started (for example, a build server)
 stops too.
 
-On Linux, a seccomp filter (`nix/module/seccomp.py`) also refuses two kinds of
+On Linux, a seccomp filter (`nix/module/inside/seccomp.py`) also refuses two kinds of
 system calls to the agent and to all that it starts:
 
 - A new user namespace. In one, a program gets all capabilities, and can use parts of
@@ -217,7 +218,7 @@ own, and sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` to it.
 reads `NIX_SSL_CERT_FILE` first, thus the sandbox does not keep that variable.
 
 Java programs (coursier, scala-cli, Bloop, Metals) do not read `HTTPS_PROXY` or
-`SSL_CERT_FILE`. Before the agent starts, `nix/module/java-network.sh` gives them
+`SSL_CERT_FILE`. Before the agent starts, `nix/module/inside/java-network.sh` gives them
 nono's proxy, its user and password, and a truststore with nono's certificate
 authority (through `JDK_JAVA_OPTIONS`, `CS_MAVEN_HOME` and `SCALA_CLI_CONFIG`).
 Thus they download through the proxy in all modes, with the same domains as the
@@ -344,6 +345,36 @@ open-network mode, the agent connects to the server directly. There is no UDP.
 
 nono comes from the flake's nixpkgs (`packages/nono/`). An update of the flake's
 input updates it.
+
+## Images from the clipboard
+
+The agent does not get the display or the pasteboard, thus it cannot read the
+clipboard. `programs.agent-sandbox.clipboardImages = true` gives it only the images of
+the clipboard, so that you can paste a screenshot into Claude Code (Ctrl+V on Linux).
+
+In the sandbox, the agent gets the command with which Claude Code reads an image
+(`clipboardClient` in `nix/module/sandbox.nix`). It sends the request to
+`agent-clipboard-images`, which runs outside the sandbox. It never gives the text of
+the clipboard. Thus the agent cannot read a password that you copied.
+`Clipboard` in `scala/mains/AgentSandbox.scala` says how the request gets out of the
+sandbox. The install sandbox does not get it.
+
+- **Linux (Wayland).** The agent's `wl-paste` (`nix/module/inside/wl-paste.sh`) knows only
+  the two commands with which Claude Code reads an image: `wl-paste --list-types` and
+  `wl-paste --type image/<type>`. `agent-clipboard-images`
+  (`nix/module/outside/clipboard-images-linux.sh`) runs your `wl-paste`, and gives only the
+  types PNG, JPEG, WebP, GIF and BMP.
+- **macOS.** Seatbelt keeps the agent from the pasteboard (`seatbeltRules` in
+  `network.nix`). The agent's `osascript` (`nix/module/inside/osascript.sh`) runs only the two
+  scripts with which Claude Code reads a PNG image, word for word. It runs no other
+  AppleScript. `agent-clipboard-images` (`nix/module/outside/clipboard-images-macos.sh`) gets
+  the image with pngpaste, as PNG. When an update of Claude Code changes its scripts,
+  the paste fails. Then compare the scripts in `osascript.sh` with those of Claude
+  Code.
+
+The agent can read the image in the clipboard at any time, not only when you paste
+it, and send it to its API. Thus do not copy an image with secrets while an agent
+runs.
 
 ## /ide
 
@@ -839,7 +870,8 @@ The differences from Linux:
 - **Other programs.** The agent cannot use LaunchServices (`open -a`), the clipboard or
   Apple events (`osascript`). Thus it cannot start a program outside the sandbox through
   them. Its `open` (and `xdg-open`) sends a URL to `agent-open-url`, as on Linux.
-  `agent-open-url` opens it with your `open`.
+  `agent-open-url` opens it with your `open`. With `clipboardImages`, it gets only the
+  images of the clipboard (see [Images from the clipboard](#images-from-the-clipboard)).
 - **The network.** There is no network namespace. Seatbelt lets the agent connect only
   to nono's proxy and to the forwarded ports (`--open-port`). Thus a test server on
   `127.0.0.1` does not work. For each server in `tcp`, socat listens on your
@@ -848,7 +880,7 @@ The differences from Linux:
 - **Java.** Seatbelt refuses Java's connection to the proxy at `127.0.0.1` (Java
   uses an IPv6 socket for it). Thus agent-sandbox gives nono's proxy a free port,
   and socat outside the sandbox forwards that port from `::1` to `127.0.0.1`.
-  `nix/module/java-network.sh` then gives Java programs the proxy at `::1`.
+  `nix/module/inside/java-network.sh` then gives Java programs the proxy at `::1`.
   scala-cli writes the script that starts Bloop into your temporary directory of
   macOS, not into `TMPDIR`. A Seatbelt rule (`seatbeltRules` in `network.nix`)
   lets the agent use only files with that script's name there.

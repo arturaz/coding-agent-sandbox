@@ -20,7 +20,7 @@ let
     if pkgs.stdenv.hostPlatform.isDarwin then
       pkgs.writeShellApplication {
         name = "agent-approval-dialog";
-        text = builtins.readFile ./approval-dialog-macos.sh;
+        text = builtins.readFile ./outside/approval-dialog-macos.sh;
       }
     else
       pkgs.writeShellApplication {
@@ -29,7 +29,7 @@ let
           pkgs.libnotify
           pkgs.coreutils
         ];
-        text = builtins.readFile ./approval-dialog-linux.sh;
+        text = builtins.readFile ./outside/approval-dialog-linux.sh;
       };
 in
 {

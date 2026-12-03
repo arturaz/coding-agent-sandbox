@@ -30,6 +30,7 @@
 //   `Backend.Bubblewrap.seccomp`).
 // - with `hostCommands`, a way to run the commands of a list outside the sandbox (the
 //   system mode: systemctl, journalctl, ps, ...). See `HostCommands`.
+// - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
 // It refuses to run in the home directory or above it, because then the project would
@@ -189,6 +190,27 @@ final case class Opener(receiver: os.Path, bin: os.Path, socket: os.RelPath) der
 final case class HostCommands(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
     derives upickle.default.Reader
 
+/** Gives the agent the images of the user's clipboard
+  * (`programs.agent-sandbox.clipboardImages`), for example a screenshot to paste into
+  * Claude Code. It works as `Opener` does: socat listens on a socket and runs
+  * `receiver` for each connection. `bin`, first in the agent's `PATH`, has the command
+  * with which Claude Code reads an image (on Linux `wl-paste`, on macOS `osascript`).
+  * It sends its request to the socket. `receiver` gives only images, never the text of
+  * the clipboard.
+  *
+  * @param receiver
+  *   agent-clipboard-images (nix/module/outside/clipboard-images-linux.sh or
+  *   clipboard-images-macos.sh).
+  * @param bin
+  *   A directory with the command that sends its request to the socket.
+  * @param socket
+  *   The socket's name in the socket directory.
+  * @param answerWait
+  *   How long socat waits for the image.
+  */
+final case class Clipboard(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
+    derives upickle.default.Reader
+
 /** Asks the user about a request to a domain that is not listed (agent-approve), in
   * place of a refusal. nono's proxy holds the request, and asks through its approval
   * webhook (`network.approval_backends` in nono's profile, `Main.withApproval`).
@@ -237,7 +259,7 @@ enum Backend derives upickle.default.Reader:
     *   util-linux's setpriv. It stops the sockets' socat programs when the sandbox
     *   stops.
     * @param seccomp
-    *   It runs its arguments with a seccomp filter (nix/module/seccomp.py): no user
+    *   It runs its arguments with a seccomp filter (nix/module/inside/seccomp.py): no user
     *   namespaces, and no input into the terminal. It runs in nono, after nono made
     *   its own user namespace, just before the agent.
     * @param system
@@ -495,10 +517,12 @@ final case class Config(
     opener: Opener,
     /** None: the agent runs no command outside the sandbox. */
     hostCommands: Option[HostCommands],
+    /** None: the agent does not get the images of the clipboard. */
+    clipboard: Option[Clipboard],
     /** None: a request to a domain that is not listed fails (403) without a question. */
     approval: Option[Approval],
     /** Runs in the sandbox before the agent, and gives the Java programs the agent's
-      * home and nono's proxy (nix/module/java-network.sh).
+      * home and nono's proxy (nix/module/inside/java-network.sh).
       */
     javaNetwork: os.Path,
     backend: Backend
@@ -512,8 +536,8 @@ final case class Config(
   *   The ports of the host's loopback and the servers that the agent reaches, each on
   *   a port of its own loopback (`Forwarding`).
   * @param socketDir
-  *   The session's directory outside the sandbox with the sockets of `Opener` and
-  *   `HostCommands`. None: there is no socket.
+  *   The session's directory outside the sandbox with the sockets of `Opener`,
+  *   `HostCommands` and `Clipboard`. None: there is no socket.
   * @param approvalSocket
   *   agent-approve's socket outside the sandbox (`Approval`), in a directory of its
   *   own. None: no approval.
@@ -542,8 +566,8 @@ final case class Session(
 object Main:
   val name: CommandName = CommandName("agent-sandbox")
 
-  /** The variable that gives the agent the directory with the sockets of `Opener` and
-    * `HostCommands`.
+  /** The variable that gives the agent the directory with the sockets of `Opener`,
+    * `HostCommands` and `Clipboard`.
     */
   val socketsVar: EnvVar = EnvVar("AGENT_SANDBOX_SOCKETS")
 
@@ -636,8 +660,8 @@ object Main:
         ) ++ command
 
   /** The words that run `next` with the opener's `xdg-open` as its `BROWSER` (see
-    * `Opener`), and with `bins` first in its `PATH` (the opener's `bin`, and
-    * `HostCommands`' `bin`).
+    * `Opener`), and with `bins` first in its `PATH` (the opener's `bin`,
+    * `HostCommands`' `bin` and `Clipboard`'s `bin`).
     */
   def withCommands(shell: os.Path, opener: Opener, bins: Vector[os.Path], next: Vector[CliWord]): Vector[CliWord] =
     Vector(
@@ -916,7 +940,7 @@ object Main:
         )
       )
     // The sockets of the session, each at its name in `socketDir`.
-    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket)).flatMap(name =>
+    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1315,8 +1339,9 @@ object Main:
     ).await
     val opener = config.opener
     val hostCommands = config.hostCommands
+    val clipboard = config.clipboard
     val pid = IO(scala.scalanative.posix.unistd.getpid()).await
-    // The directory of the sockets of `Opener` and `HostCommands`, for this sandbox:
+    // The directory of the sockets of `Opener`, `HostCommands` and `Clipboard`, for this sandbox:
     // each agent has its own login pages and commands. When it cannot be made (for
     // example, in a sandbox of the agents), there are no sockets.
     def sessionDir(name: os.RelPath): IO[Option[os.Path]] =
@@ -1358,6 +1383,8 @@ object Main:
       listen(socketDir.map(_ / opener.socket), opener.receiver, Seconds(30), next)
     def hostCommandsOutside(next: Vector[CliWord]): Vector[CliWord] =
       hostCommands.fold(next)(h => listen(socketDir.map(_ / h.socket), h.receiver, h.answerWait, next))
+    def clipboardOutside(next: Vector[CliWord]): Vector[CliWord] =
+      clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
     def approvalOutside(next: Vector[CliWord]): Vector[CliWord] =
       config.approval.fold(next)(a => listen(approvalSocket, a.receiver, a.timeout, next))
     // macOS: the profile of a project keeps its session out of the other projects'
@@ -1388,7 +1415,7 @@ object Main:
         .liftToScript
         .await,
       program =
-        withCommands(config.forwarding.shell, opener, Vector(opener.bin) ++ hostCommands.map(_.bin), CliWord.of(config.program)) ++
+        withCommands(config.forwarding.shell, opener, Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin), CliWord.of(config.program)) ++
           args.unwrap.map(CliWord(_))
     )
     val sandbox = config.backend match
@@ -1398,5 +1425,5 @@ object Main:
 
     progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
     // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
-    Proc.exec(CommandWords(openerOutside(hostCommandsOutside(approvalOutside(sandbox))).map(_.unwrap)), Some(cwd)).await
+    Proc.exec(CommandWords(openerOutside(hostCommandsOutside(clipboardOutside(approvalOutside(sandbox)))).map(_.unwrap)), Some(cwd)).await
   }

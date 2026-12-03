@@ -51,6 +51,11 @@ docs/agent-sandbox.md).
 When an agent connects to a domain that is not listed, a dialog asks you: deny it,
 allow it once, or allow it for the session (`programs.agent-sandbox.approvals`).
 
+With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
+example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent
+gets only the images of the clipboard, never its text. It is off by default: the agent
+can read the image at any time.
+
 [docs/agent-sandbox.md](docs/agent-sandbox.md) tells what the sandbox shows, how the
 network works, and what an agent can still do.
 

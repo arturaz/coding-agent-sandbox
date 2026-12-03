@@ -13,7 +13,8 @@ let
   access = self.lib.access;
 
   # The settings of a team: other domains, a TCP server, a path to read and one to
-  # hide, a mode of its own with ssh, and only Claude Code.
+  # hide, a mode of its own with ssh, the images of the clipboard, and only Claude
+  # Code.
   team = {
     programs.agent-sandbox = {
       presets.nixCache = false;
@@ -22,6 +23,7 @@ let
       readOnly = [ "~/.config/team-tool" ];
       homeHidden = [ ".config/team-secrets" ];
       enabledAgents = [ "claude" ];
+      clipboardImages = true;
 
       modes.deploy = {
         use = "a deploy of the team's service.";

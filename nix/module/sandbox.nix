@@ -21,7 +21,8 @@
 # sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
 # sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
 # In each, `xdg-open` opens only the login pages of the agent in the user's browser
-# (agent-open-url). `agent-denials` shows the requests that nono's proxy refused, from
+# (agent-open-url). With `programs.agent-sandbox.clipboardImages`, `wl-paste` (Linux) or
+# `osascript` (macOS) gets the images of the user's clipboard (agent-clipboard-images). `agent-denials` shows the requests that nono's proxy refused, from
 # nono's audit (`Nono` in agent-sandbox).
 {
   config,
@@ -69,11 +70,13 @@ let
   daemonSocket = "/nix/var/nix/daemon-socket";
 
   # The names of the sockets in the directory `$AGENT_SANDBOX_SOCKETS` of the sandbox:
-  # to it, the agent sends a URL to open (`Opener` in agent-sandbox), or a command to
-  # run outside the sandbox (`HostCommands`).
+  # to it, the agent sends a URL to open (`Opener` in agent-sandbox), a command to
+  # run outside the sandbox (`HostCommands`), or a request for an image of the
+  # clipboard (`Clipboard`).
   sockets = {
     opener = "open-url.sock";
     hostCommand = "host-command.sock";
+    clipboard = "clipboard.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -115,7 +118,7 @@ let
       pkgs.openssl
     ];
 
-    text = builtins.readFile ./java-network.sh;
+    text = builtins.readFile ./inside/java-network.sh;
   };
 
   # The directory with the agent's `xdg-open`. On macOS also `open`, because there the
@@ -125,6 +128,52 @@ let
     ln -s ${lib.getExe xdgOpen} "$out/bin/xdg-open"
     ${lib.optionalString isDarwin ''ln -s ${lib.getExe xdgOpen} "$out/bin/open"''}
   '';
+
+  # How long the agent's wl-paste waits for the image (`clipboardImages`). It is the
+  # time that Claude Code waits for it.
+  clipboardWait = 30;
+
+  # The agent's command that reads an image of the clipboard (`clipboardImages`): on
+  # Linux `wl-paste`, on macOS `osascript`, the commands with which Claude Code reads
+  # it. It gets only an image, from clipboardReceiver outside the sandbox
+  # (clipboard-request.sh, wl-paste.sh, osascript.sh).
+  clipboardClient = pkgs.writeShellApplication {
+    name = if isDarwin then "osascript" else "wl-paste";
+
+    runtimeInputs = [
+      pkgs.socat
+      pkgs.coreutils
+    ];
+
+    runtimeEnv = {
+      CLIPBOARD_SOCKET = sockets.clipboard;
+      CLIPBOARD_WAIT = toString clipboardWait;
+    };
+
+    text =
+      builtins.readFile ./inside/clipboard-request.sh
+      + builtins.readFile (if isDarwin then ./inside/osascript.sh else ./inside/wl-paste.sh);
+  };
+
+  # Outside the sandbox, gives the agent's clipboardClient only the images of the
+  # user's clipboard: on Linux from wl-paste (clipboard-images-linux.sh), on macOS
+  # from pngpaste (clipboard-images-macos.sh).
+  clipboardReceiver = pkgs.writeShellApplication {
+    name = "agent-clipboard-images";
+
+    runtimeInputs =
+      if isDarwin then
+        [ pkgs.pngpaste ]
+      else
+        [
+          pkgs.wl-clipboard
+          pkgs.gnugrep
+        ];
+
+    text = builtins.readFile (
+      if isDarwin then ./outside/clipboard-images-macos.sh else ./outside/clipboard-images-linux.sh
+    );
+  };
 
   # How long a command outside the sandbox can run (agent-host-command).
   hostCommandTimeout = 30;
@@ -188,7 +237,7 @@ let
   # Linux: starts the agent with a seccomp filter, in nono (seccomp.py).
   seccompFilter = pkgs.writers.writePython3Bin "agent-seccomp" {
     libraries = [ pkgs.python3Packages.seccomp ];
-  } (builtins.readFile ./seccomp.py);
+  } (builtins.readFile ./inside/seccomp.py);
 
   # What the sandbox of `sandboxed` gives the agent, from the same arguments. Both
   # `sandboxed` and agent-mode's `--details` (`accessOf`) use it.
@@ -331,6 +380,7 @@ let
         ++ lib.optional (
           cfg.approvals.enable && !homeMode && !openNetwork
         ) "a domain that is not listed, after you allow it in a dialog (programs.agent-sandbox.approvals)"
+        ++ lib.optional cfg.clipboardImages "the images of your clipboard, at any time (programs.agent-sandbox.clipboardImages)"
         ++ map (page: "your browser, for the login page ${page}") loginPages
         ++ map (port: "the port of the host in ${port}, if it is set") forwardPorts
         ++ lib.mapAttrsToList (
@@ -579,6 +629,18 @@ let
               bin = "${hostCommandBin hostCommands}/bin";
               socket = sockets.hostCommand;
               answerWait = hostCommandWait;
+            };
+
+        # Not in the install sandbox: it does not need the clipboard.
+        clipboard =
+          if !cfg.clipboardImages || updateMode then
+            null
+          else
+            {
+              receiver = lib.getExe clipboardReceiver;
+              bin = "${clipboardClient}/bin";
+              socket = sockets.clipboard;
+              answerWait = clipboardWait;
             };
       };
     };
@@ -932,6 +994,21 @@ in
 
       default =
         if cfg.activeAgents ? claude && defaultClaudeEntry != null then lib.getExe claudeVscode else null;
+    };
+
+    clipboardImages = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+
+      description = ''
+        Whether the agent can read the images of your clipboard, for example to paste
+        a screenshot into Claude Code. On Linux (Wayland), the agent's `wl-paste`
+        gets only images (PNG, JPEG, WebP, GIF, BMP). On macOS, the agent's
+        `osascript` runs only the scripts with which Claude Code reads a PNG image.
+        The agent never gets the text of the clipboard. It can read the image in the
+        clipboard at any time, not only when you paste it. Thus do not copy an image
+        with secrets when an agent runs.
+      '';
     };
 
     readOnly = lib.mkOption {

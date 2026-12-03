@@ -31,8 +31,19 @@
 # - lib.nix: the access to a domain (all requests, or only some).
 # - home-paths.nix: the paths of the user's home (`~/...`) in the settings.
 # - sandbox-settings.nix: what all agents get (paths, environment, network domains).
-# - java-network.sh: in the sandbox: the Java programs' home and proxy.
-# - seccomp.py: Linux, in the sandbox: no user namespaces, no input into the terminal.
+#
+# The scripts are in two directories, by where they run. A script in `inside/` runs
+# in the sandbox, thus the agent can change what it does or not run it. A check
+# that keeps something from the agent goes into a script in `outside/`.
+# - inside/java-network.sh: the Java programs' home and proxy.
+# - inside/clipboard-request.sh, inside/wl-paste.sh, inside/osascript.sh: the agent's
+#   commands that read the images of the clipboard
+#   (`programs.agent-sandbox.clipboardImages`).
+# - inside/seccomp.py: Linux: no user namespaces, no input into the terminal.
+# - outside/clipboard-images-linux.sh, outside/clipboard-images-macos.sh: they give
+#   the agent's clipboard commands only the images of the clipboard.
+# - outside/approval-dialog-linux.sh, outside/approval-dialog-macos.sh: the dialog of
+#   approvals.nix.
 {
   config,
   lib,

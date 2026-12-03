@@ -9,7 +9,10 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
 - `flake.nix`: the outputs (`homeManagerModules`, `nixosModules`, `lib`, `packages`,
   `checks`). `default.nix`: the same for Nix without flakes.
 - `nix/module/`: the module (`programs.agent-sandbox.*`), without Home Manager. Its
-  `default.nix` header lists its files. `nix/home-manager.nix`, `nix/standalone.nix`,
+  `default.nix` header lists its files. A script of the module goes into
+  `nix/module/inside/` when it runs in the sandbox, and into `nix/module/outside/` when
+  it runs outside it. A check that the agent must not get past is never only in
+  `inside/`. `nix/home-manager.nix`, `nix/standalone.nix`,
   `nix/nixos.nix`: how the module gets into a home, a package, a NixOS system.
 - `nix/lib/`: Nix functions that the module uses (`checks.nix`, `scripts-command.nix`,
   `self-updating.nix`).
