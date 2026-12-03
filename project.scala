@@ -23,7 +23,7 @@
 //> using dep com.monovore::decline::2.6.2
 //> using dep com.lihaoyi::upickle::4.4.3
 // URLs (agent-open-url) and the addresses of servers (ip4s, which it brings).
-//> using dep org.http4s::http4s-core::0.23.38
+//> using dep org.http4s::http4s-core::0.23.39
 // -Wunused without explicits and patvars: dotty-cps-async's expansion of `async[F] { ... }`
 // warns "unused explicit parameter" about every async block
 // (https://github.com/dotty-cps-async/dotty-cps-async/issues/143). It also warns

@@ -9,5 +9,5 @@ callPackage ./scala-native.nix { } {
   description = "The commands of the coding agents' sandbox";
 
   # After a change to project.scala's dependencies, the build says the new hash.
-  depsHash = "sha256-P/H9rfOevXZQKzxMX93AgjVuKVyViXtNE+lsIVT7vXs=";
+  depsHash = "sha256-fE0RQFWa/I4AAYGsFUH3mBaNFryArZJxqUgXOJDbTX4=";
 }
