@@ -108,6 +108,10 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
 
 ## Checking changes
 
-- `nix flake check`: everything, with the VM test on Linux.
+- `nix flake check -L`: everything, with the VM test on Linux.
+- Pass `-L` to `nix flake check` and `nix build` for VM tests so the live log shows.
+  If a VM test runs slow, stop and check its boot log and command timings at once.
+  Look for causes such as QEMU without KVM (TCG) or a slow command in a loop. Do not
+  wait passively.
 - `scala-cli compile .`: the program.
 - `nix build .#default`: the commands with the default settings.
