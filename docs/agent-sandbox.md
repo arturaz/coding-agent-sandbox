@@ -140,9 +140,10 @@ domains, each with a comment that says why:
   projects. All agents work by the same rules. The presets add domains
   (`programs.agent-sandbox.presets.<name>`, `nix/module/presets.nix`):
   - On by default: `github` (git, and the flake inputs, which the Nix client fetches
-    as it evaluates), `npm` and `nixCache` (the binary cache, and the global flake
-    registry with the channels' tarballs, for names such as `nixpkgs#hello`).
-  - Off by default: `maven` (Maven Central) and `nonoDocs` (nono's website).
+    as it evaluates), `npm`, `nixCache` (the binary cache, and the global flake
+    registry with the channels' tarballs, for names such as `nixpkgs#hello`) and
+    `maven` (Maven Central and Scala's nightly repository).
+  - Off by default: `nonoDocs` (nono's website).
 - `agentDomains.<agent>` in `nix/module/sandbox-settings.nix`: the API, the
   renewal of the login and the updates of one
   agent. Thus an agent does not reach the API of another agent. `agent-shell` reaches

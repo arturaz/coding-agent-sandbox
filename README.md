@@ -154,8 +154,8 @@ and each person imports it:
 { coding-agent-sandbox, ... }:
 {
   programs.agent-sandbox = {
-    # Sets of domains: github, npm and nixCache are on by default.
-    presets.maven = true;
+    # Sets of domains: github, npm, nixCache and maven are on by default.
+    presets.nixCache = false;
 
     # More domains, each with only the requests that the agents need.
     domains."gitlab.example.com" = coding-agent-sandbox.lib.access.readOnly;

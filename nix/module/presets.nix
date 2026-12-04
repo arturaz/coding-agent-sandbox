@@ -76,13 +76,16 @@ let
     };
 
     maven = {
-      default = false;
-      description = "Maven Central, read-only.";
+      default = true;
+      description = "Maven Central and Scala's nightly repository, read-only.";
 
-      # Scala and Java libraries, and their releases.
       domains = {
+        # Scala and Java libraries, and their releases.
         "repo1.maven.org" = readOnly;
         "repo.maven.apache.org" = readOnly;
+
+        # Scala nightly artifacts (scala-cli and Coursier).
+        "repo.scala-lang.org" = readOnlyUnder "/artifactory/maven-nightlies/**";
       };
     };
 
