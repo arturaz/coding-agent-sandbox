@@ -122,11 +122,21 @@ object Main:
       }
     )
 
+  /** Resolves symlinked entries in `PATH` (for example `~/.nix-profile/bin` into
+    * `/nix/store/.../bin`) so an outside sandbox that hides symlink intermediates (such
+    * as `~/.local/state/nix/profiles`) still finds the user's tools.
+    */
+  private def resolvedPathEnv(env: Env): IO[Env] =
+    env.pathEnv.flatMap {
+      case None       => IO.pure(env)
+      case Some(path) => path.resolve.map(env.withPath)
+    }
+
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[Config](file).await
 
-    config.confirmation match
+    val execEnv = config.confirmation match
       case Confirmation.Ask =>
         failUnless(Terminal.stdinIsTerminal.liftToScript.await)(
           msg"A person must type $confirmation on a terminal. The input is not a terminal."
@@ -143,6 +153,7 @@ object Main:
         Output.plain.error(unsafeText + warning(config.name)).liftToScript.await
         val answer = IO.blocking(Option(scala.io.StdIn.readLine()).getOrElse("")).liftToScript.await
         failUnless(answer.trim == confirmation)(msg"You did not type $confirmation. ${config.name} did not start.").await
+        config.env
 
       case Confirmation.External =>
         Output.plain
@@ -151,5 +162,6 @@ object Main:
           )
           .liftToScript
           .await
-    Proc.exec(CommandWords(Vector(config.program.toString) ++ args.unwrap), env = config.env).await
+        resolvedPathEnv(config.env).liftToScript.await
+    Proc.exec(CommandWords(Vector(config.program.toString) ++ args.unwrap), env = execEnv).await
   }

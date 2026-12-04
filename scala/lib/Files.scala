@@ -2,6 +2,7 @@
 // writing files whole, private files, mount points.
 package agentsandbox.lib
 
+import cats.Show
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
 import scala.scalanative.posix.{errno, fcntl, unistd}
@@ -29,6 +30,30 @@ type Sha256 = Sha256.Type
 
 /** A file and the SHA-256 of its content. */
 final case class FileHash(file: os.Path, hash: Sha256)
+
+/** An existing filesystem path with no symbolic link components (`realpath`). Only
+  * [[RealPath.resolve]] and [[Files.realPath]] create this type.
+  */
+object RealPath:
+  opaque type Type = os.Path
+
+  given Show[Type] = Show.show(_.toString)
+
+  /** Resolves every symbolic link in `path` (`realpath`). Returns `None` when `path` does
+    * not exist or resolution fails.
+    */
+  def resolve(path: os.Path): IO[Option[Type]] =
+    IO.blocking(scala.util.Try(os.Path(path.toNIO.toRealPath())).toOption)
+
+  extension (realPath: Type)
+    /** The underlying `os.Path`. */
+    def unwrap: os.Path = realPath
+
+    /** Joins `segment` onto this path. Returns `os.Path` because the joined segment may be
+      * a symbolic link.
+      */
+    def /(segment: os.PathChunk): os.Path = realPath / segment
+type RealPath = RealPath.Type
 
 object Files:
 
@@ -117,11 +142,11 @@ object Files:
     scala.util.Using.resource(java.io.FileOutputStream(file.toIO, true))(_.write(text.getBytes("UTF-8")))
   }
 
-  /** `path` with every link resolved (as `realpath`), or `path` itself if it cannot be
-    * (it does not exist).
+  /** Resolves every symbolic link in `path` (`realpath`). Returns `None` when `path` does
+    * not exist or resolution fails.
     */
-  def realPath(path: os.Path): IO[os.Path] =
-    IO.blocking(scala.util.Try(os.Path(path.toNIO.toRealPath())).getOrElse(path))
+  def realPath(path: os.Path): IO[Option[RealPath]] =
+    RealPath.resolve(path)
 
   /** `file`'s text, if it is a file. */
   /** Those of `paths` that exist. */

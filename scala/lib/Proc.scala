@@ -1,6 +1,7 @@
 // Running commands.
 package agentsandbox.lib
 
+import cats.Show
 import cats.effect.{ExitCode, IO, Resource}
 import cats.syntax.all.*
 import _root_.cps.*
@@ -43,6 +44,65 @@ object CommandWords extends Newtype.WithoutValidationOf[Vector[String]]:
   given upickle.default.ReadWriter[Type] = upickle.default.readwriter[Vector[String]].bimap(_.unwrap, apply)
 type CommandWords = CommandWords.Type
 
+/** A non-absolute entry in a `PATH` environment variable (for example `.`, `bin`, or
+  * empty).
+  */
+object RelativePathEntry extends TextNewtype
+type RelativePathEntry = RelativePathEntry.Type
+
+/** One entry of a `PATH` environment variable. */
+enum PathEntry:
+  /** An absolute directory path. */
+  case Absolute(path: os.Path)
+
+  /** An absolute directory path with resolved symbolic links. */
+  case Resolved(path: RealPath)
+
+  /** A relative or empty entry (kept as given). */
+  case Relative(entry: RelativePathEntry)
+
+  /** Resolves symbolic links when this entry is an existing absolute path. Keeps the
+    * entry unchanged otherwise.
+    */
+  def resolve: IO[PathEntry] = this match
+    case PathEntry.Absolute(path) =>
+      Files.realPath(path).map {
+        case Some(real) => PathEntry.Resolved(real)
+        case None       => this
+      }
+
+    case PathEntry.Resolved(_) | PathEntry.Relative(_) => IO.pure(this)
+
+object PathEntry:
+  given Show[PathEntry] = Show.show {
+    case PathEntry.Absolute(path)  => path.toString
+    case PathEntry.Resolved(path)  => path.unwrap.toString
+    case PathEntry.Relative(entry) => entry.unwrap
+  }
+
+  /** Parses one `PATH` entry. Entries that start with `/` become [[Absolute]]. Other
+    * entries become [[Relative]].
+    */
+  def parse(raw: String): PathEntry =
+    if raw.startsWith("/") then PathEntry.Absolute(os.Path(raw))
+    else PathEntry.Relative(RelativePathEntry(raw))
+
+/** A `PATH` environment variable as its ordered list of entries. */
+object PathEnv extends Newtype.WithoutValidationOf[Vector[PathEntry]]:
+  given Show[Type] = Show.show(_.unwrap.map(_.show).mkString(":"))
+
+  /** Splits a colon-separated `PATH` value into entries. */
+  def parse(raw: String): PathEnv =
+    PathEnv(raw.split(":", -1).toVector.map(PathEntry.parse))
+
+  extension (pathEnv: PathEnv)
+    /** Resolves symbolic links in every existing absolute entry and removes duplicate
+      * entries.
+      */
+    def resolve: IO[PathEnv] =
+      pathEnv.unwrap.traverse(_.resolve).map(entries => PathEnv(entries.distinct))
+type PathEnv = PathEnv.Type
+
 /** Environment variables a process gets on top of this one's. */
 object Env extends Newtype.WithoutValidationOf[Map[String, String]]:
   val empty: Env = Env(Map.empty)
@@ -50,6 +110,16 @@ object Env extends Newtype.WithoutValidationOf[Map[String, String]]:
   extension (env: Env)
     /** The variables as `NAME=value` words for env(1), sorted by name. */
     def assignments: Vector[CliWord] = env.unwrap.toVector.sortBy(_._1).map((n, v) => CliWord(show"$n=$v"))
+
+    /** The `PATH` variable from `env`, or from the current process environment when `env`
+      * does not set it.
+      */
+    def pathEnv: IO[Option[PathEnv]] =
+      IO(env.unwrap.get("PATH").orElse(sys.env.get("PATH")).map(PathEnv.parse))
+
+    /** A copy of `env` with `PATH` set to `path`. */
+    def withPath(path: PathEnv): Env =
+      Env(env.unwrap + ("PATH" -> path.show))
 type Env = Env.Type
 
 /** Where a process's stderr goes when its stdout is read. */

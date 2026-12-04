@@ -1054,9 +1054,11 @@ already contains it (for example, an organization's managed settings that turn o
 Claude Code's own bubblewrap sandbox). That profile's command (`claude-work`, and
 `claude` plus `claudeVscodeWrapper` if it is the default profile) starts the agent
 directly from its unsandboxed install (`programs.agent-sandbox.unsandboxedPrefix`)
-with its profile config directory, without `CONFIRM`. It writes one line to stderr
-before the agent starts. This requires an agent with an `unsandboxed` program and
-`programs.agent-sandbox.allowUnsandboxed = true`.
+with its profile config directory, without `CONFIRM`. It resolves symlinked `PATH`
+entries (such as `~/.nix-profile/bin` into `/nix/store/.../bin`). Thus the outside
+sandbox finds those tools even when it hides symlink intermediates. It writes one line
+to stderr before the agent starts. This requires an agent with an `unsandboxed` program
+and `programs.agent-sandbox.allowUnsandboxed = true`.
 
 ## Summaries
 
