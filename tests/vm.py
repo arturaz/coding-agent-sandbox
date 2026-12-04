@@ -351,7 +351,7 @@ with subtest("each profile has its own sandbox home, unsandboxed config dir and 
     machine.fail(shell("grep -q s2 /home/alice/.profiled-two/creds.json", mode="home", cwd="~"))
 
 with subtest("the system mode allows only the listed host-command verbs and options"):
-    for cmd in [
+    allowed = [
         "systemctl status multi-user.target --no-legend",
         "systemctl list-units --type=service --state=running",
         "journalctl -n 5 -u sshd.service",
@@ -363,10 +363,8 @@ with subtest("the system mode allows only the listed host-command verbs and opti
         "lsblk -l",
         "free -h",
         "uptime -p",
-    ]:
-        machine.succeed(shell(cmd, mode="system"))
-
-    for cmd in [
+    ]
+    refused = [
         "systemctl status --host=localhost",
         "systemctl status --ho=localhost",
         "systemctl status -H localhost",
@@ -383,6 +381,11 @@ with subtest("the system mode allows only the listed host-command verbs and opti
         "findmnt --tab-file /etc/passwd",
         "ps e",
         "ps aux",
-    ]:
-        status, out = machine.execute(shell(cmd, mode="system"))
-        assert status == 126, f"expected 126 for `{cmd}`, got {status}: {out}"
+    ]
+    checks = [
+        'check() { expected=$1; shift; out=$("$@" 2>&1); status=$?; '
+        'if [ "$status" -ne "$expected" ]; then echo "expected $expected for $*, got $status: $out" >&2; exit 1; fi; }'
+    ]
+    checks += [f"check 0 {cmd}" for cmd in allowed]
+    checks += [f"check 126 {cmd}" for cmd in refused]
+    machine.succeed(shell("\n".join(checks), mode="system"))
