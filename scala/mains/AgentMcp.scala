@@ -100,6 +100,7 @@ final case class DaemonPaths(root: os.Path, socket: UnixSocketPath):
   val sockDir: os.Path = socket.unwrap / os.up
   val pidFile: os.Path = root / "daemon.pid"
   val logFile: os.Path = root / "daemon.log"
+  val proxyLog: os.Path = root / "proxy.log"
 
 object DaemonPaths:
   private val socketName = "daemon.sock"
@@ -352,12 +353,20 @@ object Main:
       }
     loop(attempts)
 
-  private def runProxy(config: ClientConfig, spec: ServerSpec, localPort: Port): IO[ExitStatus] =
+  private def runProxy(config: ClientConfig, spec: ServerSpec, localPort: Port, logFile: os.Path): IO[ExitStatus] =
     val url = show"http://127.0.0.1:${localPort.value}${spec.endpoint.unwrap}"
-    Proc.status(
-      os.proc(config.mcpProxy, "--transport", spec.transport.cliValue, url),
-      os.pwd
-    )
+    val pid = Pid(unistd.getpid())
+    Files.append(logFile, show"[$pid] starting mcp-proxy ($url)\n") >>
+      Files
+        .teeStderr(logFile, pid)
+        .use { stderr =>
+          Proc.status(
+            os.proc(config.mcpProxy, "--debug", "--transport", spec.transport.cliValue, url),
+            os.pwd,
+            stderr = stderr
+          )
+        }
+        .flatTap(status => Files.append(logFile, show"[$pid] mcp-proxy exited with $status\n"))
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, action) = Service.parse(command, cliArgs).await
@@ -398,6 +407,9 @@ object Main:
           .toRight(msg"no free loopback port for agent-mcp.")
           .orFail
           .await
+        val cwd = IO(os.pwd).liftToScript.await
+        val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
+        val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
         val socketsDirOpt = IO(sys.env.get(socketsVar.unwrap).filter(_.nonEmpty)).liftToScript.await
         val status = socketsDirOpt match
           case Some(socketsDir) =>
@@ -426,7 +438,7 @@ object Main:
               )
             yield ()
             relay
-              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort))
+              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort, paths.proxyLog))
               .attempt
               .liftToScript
               .await
@@ -435,9 +447,6 @@ object Main:
               .await
 
           case None =>
-            val cwd = IO(os.pwd).liftToScript.await
-            val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
-            val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
             val relay = for
               daemonSocket <- DaemonManager.withLease(paths, spec, project)
               _ <- Proc.running(
@@ -456,7 +465,7 @@ object Main:
               )
             yield ()
             relay
-              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort))
+              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort, paths.proxyLog))
               .attempt
               .liftToScript
               .await
