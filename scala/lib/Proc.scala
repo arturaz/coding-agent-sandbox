@@ -138,6 +138,21 @@ enum Newlines:
 
 object Proc:
 
+  /** Waits for `proc` to exit without spinning a CPU core. Uses `onExit()` instead of
+    * `waitFor()`. In Scala Native 0.5.12, `CompletableFuture.Signaller.isReleasable` has
+    * an operator precedence bug that makes untimed `CompletableFuture.get()` (which
+    * `Process.waitFor()` calls on Linux and macOS) spin at 100% CPU.
+    */
+  private def waitFor(proc: os.SubProcess): IO[ExitStatus] =
+    IO.async[ExitStatus] { cb =>
+      IO {
+        val _ = proc.wrapped.onExit().whenComplete { (done, err) =>
+          cb(if err == null then Right(ExitStatus(done.exitValue())) else Left(err))
+        }
+        Some(IO.unit)
+      }
+    }
+
   /** Runs `proc` and returns its exit status. Its output goes where `stdout`/`stderr`
     * say (the terminal by default). Canceling (e.g. Ctrl-C) kills it.
     */
@@ -149,8 +164,7 @@ object Proc:
       env: Env = Env.empty,
       stdin: os.ProcessInput = os.Inherit
   ): IO[ExitStatus] =
-    spawned(proc, cwd, stdin, stdout, stderr, env)
-      .use(p => untilEnded(p)(IO.blocking(p.waitFor())) *> IO(ExitStatus(p.exitCode())))
+    spawned(proc, cwd, stdin, stdout, stderr, env).use(waitFor)
 
   /** Runs `proc` with `stdin` as its input, returning its exit status and its output
     * (trailing newlines dropped, unless `newlines` says they are kept). Its stderr goes
@@ -166,12 +180,9 @@ object Proc:
   ): IO[(ExitStatus, Stdout)] =
     spawned(proc, cwd, stdin, os.Pipe, if stderr == Stderr.IntoOutput then os.Pipe else os.Inherit, env, stderr)
       .use { p =>
-        untilEnded(p)(IO.blocking {
-          val out = String(p.stdout.readAllBytes(), "UTF-8")
-          // waitFor's Boolean (whether it ended in time) is always true without a timeout.
-          p.waitFor(): Unit
-          (ExitStatus(p.exitCode()), Stdout(if newlines == Newlines.Kept then out else dropNewlines(out)))
-        })
+        untilEnded(p)(IO.blocking(String(p.stdout.readAllBytes(), "UTF-8"))).flatMap(out =>
+          waitFor(p).map(status => (status, Stdout(if newlines == Newlines.Kept then out else dropNewlines(out))))
+        )
       }
 
   /** As [[output]], but `proc`'s stderr goes into `filter`'s stdin (bash's `proc 2>
@@ -187,12 +198,9 @@ object Proc:
     spawned(proc, cwd, os.Inherit, os.Pipe, os.Pipe, Env.empty)
       .flatMap(p => spawned(filter, cwd, p.stderr.wrapped, os.Inherit, os.Inherit, filterEnv).tupleLeft(p))
       .use { (p, f) =>
-        untilEnded(p, f)(IO.blocking {
-          val out = String(p.stdout.readAllBytes(), "UTF-8")
-          p.waitFor(): Unit
-          f.waitFor(): Unit
-          (ExitStatus(p.exitCode()), Stdout(dropNewlines(out)))
-        })
+        untilEnded(p, f)(IO.blocking(String(p.stdout.readAllBytes(), "UTF-8"))).flatMap(out =>
+          (waitFor(p), waitFor(f)).mapN((status, _) => (status, Stdout(dropNewlines(out))))
+        )
       }
 
   /** Runs `wait` (blocking: it reads `procs`' output and waits for them to end) on a
@@ -305,7 +313,7 @@ object Proc:
           case None       => IO.unit
         }
       // When canceled (e.g. SIGTERM), it kills the process, which ends the read.
-      untilEnded(p)(loop >> IO.blocking(p.waitFor())) >> IO(ExitStatus(p.exitCode()))
+      untilEnded(p)(loop) >> waitFor(p)
     }
 
   /** Runs `proc` until it ends and returns its exit status and what `f` made of its
@@ -321,7 +329,7 @@ object Proc:
           case None       => IO.pure(state)
         }
       // When canceled (e.g. SIGTERM), it kills the process, which ends the read.
-      untilEnded(p)(loop(init) <* IO.blocking(p.waitFor())).map(state => (ExitStatus(p.exitCode()), state))
+      untilEnded(p)(loop(init)).flatMap(state => waitFor(p).map(status => (status, state)))
     }
 
   /** Replaces this program with `command` (execvp, as bash's `exec`: the same
