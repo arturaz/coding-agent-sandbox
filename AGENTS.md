@@ -76,6 +76,10 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   (`scala/lib/Semantic.scala`: `TextNewtype`/`IntNewtype`), a library's own type, or an
   enum for a mode. Raw values only at a boundary (a library's signature, a parser's
   input), wrapped or unwrapped there. Immutable, no `var`s, effects in `IO`.
+- Enforce value invariants (maximum length, format, range) in a validated yantl newtype
+  (`Newtype.ValidatedOf`, such as `UnixSocketPath`). Take that newtype in the
+  signature. Do not check the invariant or fail silently inside the function that uses
+  the value.
 - Always use exhaustive pattern matching on enums and sealed traits. Do not compare
   values with `==` or use a wildcard `case _ =>` on a closed type. When you add a new
   case, the compiler catches every place that needs an update.

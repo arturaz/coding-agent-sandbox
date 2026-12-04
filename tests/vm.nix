@@ -7,6 +7,8 @@
   allAgents,
 }:
 let
+  fakeMcp = pkgs.writers.writePython3Bin "fake-mcp" { } (builtins.readFile ./fake-mcp.py);
+
   commands = mkAgentSandbox {
     inherit pkgs;
     modules = [
@@ -154,6 +156,8 @@ let
               credentials = "creds.json";
             };
           };
+
+          sharedMcp.fake.command = [ (pkgs.lib.getExe fakeMcp) ];
         };
       }
 

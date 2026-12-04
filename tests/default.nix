@@ -24,6 +24,7 @@ let
       homeHidden = [ ".config/team-secrets" ];
       enabledAgents = [ "claude" ];
       clipboardImages = true;
+      sharedMcp.demo.command = [ "true" ];
 
       modes.deploy = {
         use = "a deploy of the team's service.";
@@ -118,6 +119,17 @@ let
 
     "a mode with the name unsandboxed" = withAllAgents {
       programs.agent-sandbox.modes.unsandboxed.use = "all.";
+    };
+
+    "a shared MCP server with a bad name" = withAllAgents {
+      programs.agent-sandbox.sharedMcp."Bad Name".command = [ "true" ];
+    };
+
+    "a shared MCP server with a bad endpoint" = withAllAgents {
+      programs.agent-sandbox.sharedMcp.demo = {
+        command = [ "true" ];
+        endpoint = "no-slash";
+      };
     };
 
     "no mode sandbox" = withAllAgents {

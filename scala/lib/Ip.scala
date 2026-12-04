@@ -53,3 +53,13 @@ def freeLoopbackPort: IO[Option[Port]] =
     try socket.getLocalPort
     finally socket.close()
   }.attempt.map(_.toOption.flatMap(Port.fromInt))
+
+/** Whether 127.0.0.1:`port` accepts a TCP connection now. */
+def canConnectLoopback(port: Port): IO[Boolean] =
+  IO.blocking {
+    val socket = new java.net.Socket()
+    try
+      socket.connect(new java.net.InetSocketAddress("127.0.0.1", port.value), 500)
+      true
+    finally socket.close()
+  }.attempt.map(_.getOrElse(false))

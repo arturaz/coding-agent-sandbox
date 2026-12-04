@@ -5,10 +5,16 @@ import cats.effect.{ExitCode, IO, Resource}
 import cats.syntax.all.*
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
+import scala.concurrent.duration.*
 import scala.scalanative.libc.signal as libc
-import scala.scalanative.posix.{stdlib, unistd}
+import scala.scalanative.posix.{errno, fcntl, signal, stdlib, unistd}
 import scala.scalanative.unsafe.*
+import scala.scalanative.unsigned.*
 import yantl.Newtype
+
+/** A POSIX process ID. */
+object Pid extends IntNewtype
+type Pid = Pid.Type
 
 /** A process's exit status: 0 is success. */
 object ExitStatus extends IntNewtype:
@@ -301,6 +307,82 @@ object Proc:
       if code.isSuccess then IO.blocking(os.move.over(tmp, dest)).as(true)
       else IO.blocking(os.remove(tmp)).as(false)
     }
+
+  /** Starts `proc` as a managed child process and kills it when the resource closes. */
+  def running(
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput = os.Inherit,
+      stdout: os.ProcessOutput = os.Inherit,
+      stderr: os.ProcessOutput = os.Inherit,
+      env: Env = Env.empty
+  ): Resource[IO, os.SubProcess] =
+    spawned(proc, cwd, stdin, stdout, stderr, env)
+
+  /** Starts `command` detached in its own session (`setsid`), with stdin from
+    * `/dev/null` and stdout and stderr appended to `logFile`. Returns the child's PID
+    * (also its process group ID).
+    */
+  def spawnDetached(command: CommandWords, cwd: os.Path, logFile: os.Path, env: Env = Env.empty): IO[Pid] =
+    IO.blocking {
+      os.makeDir.all(logFile / os.up, perms = "rwx------")
+      System.out.flush()
+      System.err.flush()
+      Zone.acquire { implicit z =>
+        val words = command.unwrap
+        val argv = alloc[CString](words.size + 1)
+        words.zipWithIndex.foreach((word, i) => argv(i) = toCString(word))
+        argv(words.size) = null
+        val envPairs = env.unwrap.toVector.map((k, v) => (toCString(k), toCString(v)))
+        val cwdC = toCString(cwd.toString)
+        val devNullC = toCString("/dev/null")
+        val logC = toCString(logFile.toString)
+        val pid = unistd.fork()
+        if pid < 0 then throw java.io.IOException(show"fork failed with errno ${errno.errno}")
+        else if pid == 0 then
+          val _ = unistd.setsid()
+          val inFd = fcntl.open(devNullC, fcntl.O_RDONLY, 0.toUInt)
+          if inFd >= 0 then
+            val _ = unistd.dup2(inFd, 0)
+            if inFd > 2 then { val _ = unistd.close(inFd) }
+          val outFd = fcntl.open(logC, fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_APPEND, 0x180.toUInt)
+          if outFd >= 0 then
+            val _ = unistd.dup2(outFd, 1)
+            val _ = unistd.dup2(outFd, 2)
+            if outFd > 2 then { val _ = unistd.close(outFd) }
+          val envOk = envPairs.forall((k, v) => stdlib.setenv(k, v, 1) == 0)
+          if envOk && unistd.chdir(cwdC) == 0 then
+            val _ = unistd.execvp(argv(0), argv)
+          unistd._exit(127)
+          Pid(0)
+        else Pid(pid)
+      }
+    }
+
+  /** Whether any process in process group `pgid` is still alive. */
+  def isProcessGroupAlive(pgid: Pid): IO[Boolean] = IO.blocking {
+    if pgid.unwrap <= 1 then false
+    else signal.kill(-pgid.unwrap, 0) == 0 || errno.errno != errno.ESRCH
+  }
+
+  /** Sends SIGTERM to process group `pgid`, waits up to `waitSeconds` for it to exit,
+    * then sends SIGKILL if any process remains.
+    */
+  def stopProcessGroup(pgid: Pid, waitSeconds: Seconds): IO[Unit] =
+    if pgid.unwrap <= 1 then IO.unit
+    else
+      IO.blocking { val _ = signal.kill(-pgid.unwrap, signal.SIGTERM) } >> {
+        val steps = waitSeconds.unwrap * 10
+        def waitLoop(left: Int): IO[Unit] =
+          isProcessGroupAlive(pgid).flatMap {
+            case false => IO.unit
+
+            case true if left <= 0 => IO.blocking { val _ = signal.kill(-pgid.unwrap, signal.SIGKILL) }
+
+            case true => IO.sleep(100.millis) >> waitLoop(left - 1)
+          }
+        waitLoop(steps)
+      }
 
   /** Discards a command's output. */
   val devNull: os.ProcessOutput = os.Path("/dev/null")

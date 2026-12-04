@@ -163,6 +163,13 @@ and each person imports it:
     # A TCP server (a database): the agent connects to 127.0.0.1:5432.
     tcp."db.example.com:5432" = { };
 
+    # A shared sandboxed HTTP MCP server: agents connect with `agent-mcp metals`.
+    sharedMcp.metals.command = [
+      "sh"
+      "-c"
+      ''exec metals-mcp --workspace "$AGENT_MCP_WORKSPACE" --port "$AGENT_MCP_PORT"''
+    ];
+
     # Paths of the home that all agents read, and paths that the home mode hides.
     readOnly = [ "~/.config/team-tool" ];
     homeHidden = [ ".config/team-secrets" ];

@@ -487,6 +487,17 @@ type WatchedLine = WatchedLine.Type
 final case class Install(sandbox: os.Path, installed: os.RelPath, versions: Boolean, stamp: os.Path)
     derives upickle.default.Reader
 
+/** The shared sandboxed MCP servers that the agent can connect to (`agent-mcp`).
+  *
+  * @param receiver
+  *   `agent-mcp-host`, outside the sandbox.
+  * @param bin
+  *   The directory with `agent-mcp`, first on PATH in the sandbox.
+  * @param socket
+  *   The socket in `$AGENT_SANDBOX_SOCKETS` that `agent-mcp` connects to.
+  */
+final case class SharedMcp(receiver: os.Path, bin: os.Path, socket: os.RelPath) derives upickle.default.Reader
+
 /** The settings nix/module/sandbox.nix writes. */
 final case class Config(
     /** The command of the sandbox (`claude`, `agent-shell`). nono's audit has it as the
@@ -521,6 +532,12 @@ final case class Config(
     clipboard: Option[Clipboard],
     /** None: a request to a domain that is not listed fails (403) without a question. */
     approval: Option[Approval],
+    /** Some: this sandbox runs a shared MCP daemon and exposes its socket in the
+      * directory from `AGENT_SANDBOX_DAEMON_SOCKET_DIR`.
+      */
+    daemonSocket: Option[os.RelPath],
+    /** None: no shared MCP servers are configured or available in this mode. */
+    sharedMcp: Option[SharedMcp],
     /** Runs in the sandbox before the agent, and gives the Java programs the agent's
       * home and nono's proxy (nix/module/inside/java-network.sh).
       */
@@ -557,6 +574,8 @@ final case class Session(
     project: Option[os.Path],
     forwarded: Vector[Forward],
     socketDir: Option[os.Path],
+    daemonSocketDir: Option[os.Path],
+    daemonPort: Option[Port],
     approvalSocket: Option[os.Path],
     env: Env,
     profile: os.Path,
@@ -888,20 +907,6 @@ object Main:
     dirs.flatMap(dir => CliWord.of("--bind", config.sandboxHome / dir, home / dir)) ++
       paths.flatMap(p => CliWord.of("--ro-bind", config.sandboxHome / p, home / p))
 
-  /** The name of `project`'s directory in `Backend.Bubblewrap.projectStore` and in
-    * `Nono.profiles` (`profileInHome`): its path
-    * with `%XX` (the bytes of UTF-8) for each character that is not a letter, a digit,
-    * `-` or `_`. Thus two projects never get the same name. A name that is too long for
-    * a directory ends with a hash of the path.
-    */
-  def projectId(project: os.Path): os.RelPath =
-    val name = project.toString
-      .getBytes("UTF-8")
-      .map(b => if b >= 0 && (b.toChar.isLetterOrDigit || b == '-' || b == '_') then b.toChar.toString else show"%${"%02X".format(b & 0xff)}")
-      .mkString
-    val short = if name.length <= 200 then name else show"${name.take(200)}-${Integer.toHexString(project.toString.hashCode)}"
-    os.RelPath(short)
-
   /** `project`'s path with `-` for each character that is not a letter or a digit:
     * the name of its directory in Claude Code's ~/.claude/projects. Claude Code
     * shortens a name of more than 200 characters with a hash: then None.
@@ -916,7 +921,7 @@ object Main:
     */
   def projectStateMounts(config: Config, b: Backend.Bubblewrap, project: os.Path, home: os.Path): IO[Vector[CliWord]] =
     IO.blocking {
-      val store = b.projectStore / projectId(project)
+      val store = b.projectStore / Files.projectId(project)
       b.projectState.flatMap { state =>
         val own = store / state.path
         val shared = config.sandboxHome / state.path
@@ -968,7 +973,8 @@ object Main:
         )
       )
     // The sockets of the session, each at its name in `socketDir`.
-    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket)).flatMap(name =>
+    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket) ++
+      config.sharedMcp.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1028,8 +1034,9 @@ object Main:
       runtimeDir.toVector.flatMap(dir => CliWord.of("--perms", "0700", "--tmpfs", dir)) ++
       files.await ++
       // Also when it forwards no port: nono refuses a profile with a path that does not
-      // exist. `-try`: socat did not make the socket in time.
-      CliWord.of("--tmpfs", b.socketDir) ++
+      // exist. `-try`: socat did not make the socket in time. For an MCP daemon sandbox,
+      // bind-mount the host socket directory so `daemon.sock` appears outside the sandbox.
+      s.daemonSocketDir.fold(CliWord.of("--tmpfs", b.socketDir))(dir => CliWord.of("--bind", dir, b.socketDir)) ++
       sockets ++
       s.approvalSocket.toVector.flatMap(socket => CliWord.of("--ro-bind", socket / os.up, approvalMount)) ++
       forNono ++ CliWord.of("--chdir", s.cwd, "--") ++ agent
@@ -1078,14 +1085,17 @@ object Main:
     val options =
       reads ++
         s.forwarded.flatMap(f => CliWord.of("--open-port", f.local.toString)) ++
+        s.daemonPort.toVector.flatMap(port => CliWord.of("--open-port", port.toString)) ++
         s.socketDir.toVector.flatMap(dir => CliWord.of("--allow-unix-socket-dir", dir)) ++
+        s.daemonSocketDir.toVector.flatMap(dir => CliWord.of("--allow", dir, "--allow-unix-socket-dir", dir)) ++
         proxyPort.toVector.flatMap(port => CliWord.of("--proxy-port", port.toString))
     // nono gets only the agent's environment, and its state from outside the sandbox.
     // nono's profile does not give XDG_STATE_HOME to the agent.
+    val effectiveSocketDir = s.daemonSocketDir.orElse(s.socketDir)
     val env = Env(
       s.env.unwrap ++
         Map("HOME" -> config.sandboxHome.toString, "TMPDIR" -> b.tmp.toString) ++
-        s.socketDir.map(dir => socketsVar.unwrap -> dir.toString) ++
+        effectiveSocketDir.map(dir => socketsVar.unwrap -> dir.toString) ++
         nonoStateEnv(config.nono).unwrap
     )
     val agent =
@@ -1368,6 +1378,23 @@ object Main:
     val opener = config.opener
     val hostCommands = config.hostCommands
     val clipboard = config.clipboard
+    val sharedMcp = config.sharedMcp
+    val daemonSocketDir = config.daemonSocket match
+      case None => None
+
+      case Some(_) =>
+        val dir = IO(sys.env.get(agentsandbox.mcp.DaemonManager.daemonSocketDirVar.unwrap).filter(_.nonEmpty))
+          .liftToScript
+          .await
+          .toRight(msg"${agentsandbox.mcp.DaemonManager.daemonSocketDirVar.unwrap} is not set.")
+          .orFail
+          .await
+        Some(os.Path(dir))
+    val daemonPort = config.daemonSocket match
+      case None => None
+
+      case Some(_) =>
+        Some(freeLoopbackPort.liftToScript.await.toRight(msg"No free loopback port for the shared MCP daemon.").orFail.await)
     val pid = IO(scala.scalanative.posix.unistd.getpid()).await
     // The directory of the sockets of `Opener`, `HostCommands` and `Clipboard`, for this sandbox:
     // each agent has its own login pages and commands. When it cannot be made (for
@@ -1393,14 +1420,21 @@ object Main:
     // Outside the sandbox: socat, which runs `receiver` for each connection on `socket`,
     // with the connection as its input and output. `-t`: how long socat waits for
     // `receiver` after the agent sent its request.
-    def listen(socket: Option[os.Path], receiver: os.Path, wait: Seconds, next: Vector[CliWord]): Vector[CliWord] =
+    def listen(
+        socket: Option[os.Path],
+        receiver: os.Path,
+        wait: Seconds,
+        next: Vector[CliWord],
+        includeStderr: Boolean = true
+    ): Vector[CliWord] =
       socket.fold(next)(socket =>
+        val execAddr = if includeStderr then show"EXEC:$receiver,stderr" else show"EXEC:$receiver"
         inBackground(
           config.forwarding.shell,
           stopWithParent(
             config,
             CliWord.of(config.forwarding.socat, "-lf", "/dev/null", "-t", wait.unwrap.toString) ++
-              CliWord.of(show"UNIX-LISTEN:$socket,fork,unlink-early", show"EXEC:$receiver,stderr")
+              CliWord.of(show"UNIX-LISTEN:$socket,fork,unlink-early", execAddr)
           ),
           next,
           Some(socket)
@@ -1413,6 +1447,8 @@ object Main:
       hostCommands.fold(next)(h => listen(socketDir.map(_ / h.socket), h.receiver, h.answerWait, next))
     def clipboardOutside(next: Vector[CliWord]): Vector[CliWord] =
       clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
+    def sharedMcpOutside(next: Vector[CliWord]): Vector[CliWord] =
+      sharedMcp.fold(next)(m => listen(socketDir.map(_ / m.socket), m.receiver, Seconds(10), next, includeStderr = false))
     def approvalOutside(next: Vector[CliWord]): Vector[CliWord] =
       config.approval.fold(next)(a => listen(approvalSocket, a.receiver, a.timeout, next))
     // macOS: the profile of a project keeps its session out of the other projects'
@@ -1429,7 +1465,12 @@ object Main:
             Vector.empty
 
       case _ => Vector.empty
-    val profileDir = project.filter(_ => projectRules.nonEmpty).fold(os.rel)(projectId)
+    val profileDir = project.filter(_ => projectRules.nonEmpty).fold(os.rel)(Files.projectId)
+    val daemonEnv = Env(
+      daemonPort.map(p => "AGENT_MCP_PORT" -> p.value.toString).toMap ++
+        project.filter(_ => daemonPort.isDefined).map(p => "AGENT_MCP_WORKSPACE" -> p.toString)
+    )
+    val baseEnv = environment(config.keepEnv, config.setEnv).await
     val session = Session(
       config = config,
       cwd = cwd,
@@ -1437,14 +1478,20 @@ object Main:
       project = project,
       forwarded = forwarded,
       socketDir = socketDir,
+      daemonSocketDir = daemonSocketDir,
+      daemonPort = daemonPort,
       approvalSocket = approvalSocket,
-      env = environment(config.keepEnv, config.setEnv).await,
+      env = Env(baseEnv.unwrap ++ daemonEnv.unwrap),
       profile = profileInHome(config.nono, home, profileFile(config.nono, profileDir, approvalSocket), projectRules, nonoApproval)
         .liftToScript
         .await,
       program =
-        withCommands(config.forwarding.shell, opener, Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin), CliWord.of(config.program)) ++
-          args.unwrap.map(CliWord(_))
+        withCommands(
+          config.forwarding.shell,
+          opener,
+          Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin),
+          CliWord.of(config.program)
+        ) ++ args.unwrap.map(CliWord(_))
     )
     val sandbox = config.backend match
       case b: Backend.Bubblewrap => bubblewrap(session, b).await
@@ -1453,5 +1500,10 @@ object Main:
 
     progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
     // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
-    Proc.exec(CommandWords(openerOutside(hostCommandsOutside(clipboardOutside(approvalOutside(sandbox)))).map(_.unwrap)), Some(cwd)).await
+    Proc
+      .exec(
+        CommandWords(openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(approvalOutside(sandbox))))).map(_.unwrap)),
+        Some(cwd)
+      )
+      .await
   }

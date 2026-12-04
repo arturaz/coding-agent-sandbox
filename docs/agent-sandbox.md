@@ -474,6 +474,33 @@ The agent can read the image in the clipboard at any time, not only when you pas
 it, and send it to its API. Thus do not copy an image with secrets while an agent
 runs.
 
+## Shared MCP servers
+
+Some MCP servers (such as language servers) keep a workspace database or index. When
+two coding agents run in the same project, each agent starts its own copy of the
+server. Those copies lock each other's files and duplicate memory.
+
+`programs.agent-sandbox.sharedMcp.<name>` (`nix/module/shared-mcp.nix`) runs one HTTP
+MCP server for each project, in a peer sandbox of its own. All agents in that project
+share it through `agent-mcp <name>`:
+
+- **Peer sandbox:** The server runs inside `agent-sandbox`, with the project
+  read-write and the listed network domains (`programs.agent-sandbox.domains` plus the
+  server's own `domains`). It does not get the agents' API domains, host commands,
+  clipboard access, or the user's home.
+- **Lazy start and immediate stop:** The server starts when the first agent runs
+  `agent-mcp <name>`. Each `agent-mcp` process holds a lease connection open to
+  `agent-mcp-host`. When the last `agent-mcp` process exits, `agent-mcp-host` stops
+  the server immediately with `SIGTERM`.
+- **No fixed TCP ports:** Inside its sandbox, the server listens on `127.0.0.1` at the
+  port in `AGENT_MCP_PORT`, with the project path in `AGENT_MCP_WORKSPACE`. `socat`
+  exposes it on a Unix socket per workspace under `programs.agent-sandbox.stateDir`.
+  Inside each agent's sandbox, `agent-mcp` forwards an ephemeral loopback port to that
+  socket and runs `mcp-proxy` (`programs.agent-sandbox.mcpProxyPackage`) for stdio to
+  HTTP translation.
+- **Outside the sandbox:** In an `externallySandboxed` profile or the `unsandboxed`
+  mode, `agent-mcp <name>` connects to the same peer sandboxed server directly.
+
 ## /ide
 
 `/ide` connects Claude Code to the VS Code window of its terminal. To find the window,

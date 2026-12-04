@@ -4,6 +4,17 @@ package agentsandbox.lib
 
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
+import scala.scalanative.posix.{errno, fcntl, unistd}
+import scala.scalanative.unsafe.*
+import scala.scalanative.unsigned.*
+
+/** A POSIX file descriptor. */
+object FileDescriptor extends IntNewtype
+type FileDescriptor = FileDescriptor.Type
+
+@extern
+private object FlockExtern:
+  def flock(fd: CInt, operation: CInt): CInt = extern
 
 /** A file mode, as install's -m takes it: `0755`. */
 object FileMode extends TextNewtype:
@@ -155,3 +166,65 @@ object Files:
   /** Whether something is mounted at `path` (`mountpoint -q`). */
   def isMountPoint(path: os.Path): IO[Boolean] =
     Proc.status(os.proc("mountpoint", "-q", path), os.pwd).map(_.isSuccess)
+
+  /** The directory name for `project` in state stores: its path with `%XX` (UTF-8
+    * bytes) for each character that is not a letter, a digit, `-` or `_`. A name that
+    * is too long for a directory ends with a hash of the path.
+    */
+  def projectId(project: os.Path): os.RelPath =
+    val name = project.toString
+      .getBytes("UTF-8")
+      .map(b =>
+        if b >= 0 && (b.toChar.isLetterOrDigit || b == '-' || b == '_') then b.toChar.toString
+        else show"%${"%02X".format(b & 0xff)}"
+      )
+      .mkString
+    val short = if name.length <= 200 then name else show"${name.take(200)}-${Integer.toHexString(project.toString.hashCode)}"
+    os.RelPath(short)
+
+  // Identical on Linux and macOS (sys/file.h).
+  private val lockEx: CInt = 2
+  private val lockNb: CInt = 4
+  private val lockUn: CInt = 8
+
+  /** Holds an exclusive POSIX `flock` on `file` while the resource is in use. Creates
+    * `file` and its parent directories (mode 0700) if missing.
+    */
+  def exclusiveLock(file: os.Path): Resource[IO, Unit] =
+    Resource
+      .make(IO.blocking {
+        os.makeDir.all(file / os.up, perms = "rwx------")
+        Zone.acquire { implicit z =>
+          val fd = fcntl.open(toCString(file.toString), fcntl.O_CREAT | fcntl.O_RDWR, 0x180.toUInt)
+          if fd < 0 then throw java.io.IOException(show"open($file) failed with errno ${errno.errno}")
+          if FlockExtern.flock(fd, lockEx) != 0 then
+            val err = errno.errno
+            val _ = unistd.close(fd)
+            throw java.io.IOException(show"flock($file) failed with errno $err")
+          FileDescriptor(fd)
+        }
+      })(fd =>
+        IO.blocking {
+          val _ = FlockExtern.flock(fd.unwrap, lockUn)
+          val _ = unistd.close(fd.unwrap)
+        }
+      )
+      .void
+
+  /** Whether another process holds an exclusive `flock` on `file`. Returns false when
+    * `file` does not exist or is unlocked.
+    */
+  def isLocked(file: os.Path): IO[Boolean] = IO.blocking {
+    Zone.acquire { implicit z =>
+      val fd = fcntl.open(toCString(file.toString), fcntl.O_RDWR, 0.toUInt)
+      if fd < 0 then false
+      else
+        try
+          if FlockExtern.flock(fd, lockEx | lockNb) == 0 then
+            val _ = FlockExtern.flock(fd, lockUn)
+            false
+          else errno.errno == errno.EWOULDBLOCK || errno.errno == errno.EAGAIN
+        finally
+          val _ = unistd.close(fd)
+    }
+  }

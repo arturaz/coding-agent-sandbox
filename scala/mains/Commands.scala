@@ -19,7 +19,9 @@ object Main extends ScriptApp:
     Subcommand.withSettings(CommandName("agent-mode"), Help("start a coding agent in one of its modes, and tell when to use each"), agentsandbox.mode.Main.program, agentsandbox.mode.Main.readConfig, agentsandbox.mode.Main.spec),
     Subcommand.machine(CommandName("agent-unsandboxed"), Help("run a coding agent without its sandbox, after the user types CONFIRM"), agentsandbox.unsandboxed.Main.program, agentsandbox.unsandboxed.Main.command),
     Subcommand.withSettings(CommandName("agent-summarize"), Help("ask the coding agents in a set order, or one of them, about a text (nix/module/summarize.nix)"), agentsandbox.summarize.Main.program, agentsandbox.summarize.Main.readConfig, agentsandbox.summarize.Main.spec),
-    Subcommand.machine(CommandName("agent-move-settings"), Help("move a coding agent's settings into the home of its sandbox"), agentsandbox.move_settings.Main.program, agentsandbox.move_settings.Main.command)
+    Subcommand.machine(CommandName("agent-move-settings"), Help("move a coding agent's settings into the home of its sandbox"), agentsandbox.move_settings.Main.program, agentsandbox.move_settings.Main.command),
+    Subcommand.machine(CommandName("agent-mcp"), Help("connect a coding agent to a shared sandboxed HTTP MCP server (nix/module/shared-mcp.nix)"), agentsandbox.mcp.Main.program, agentsandbox.mcp.Main.command),
+    Subcommand.machine(CommandName("agent-mcp-host"), Help("manage shared sandboxed MCP servers for coding agents (nix/module/shared-mcp.nix)"), agentsandbox.mcp.Host.program, agentsandbox.mcp.Host.command)
   )
 
   val usage: Help =

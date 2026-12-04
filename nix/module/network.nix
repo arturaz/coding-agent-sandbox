@@ -139,7 +139,8 @@ let
 
   agentDomains = lib.concatMap lib.attrNames (map (a: a.domains) (lib.attrValues cfg.activeAgents));
   modeDomains = lib.concatMap (m: lib.attrNames m.domains) (lib.attrValues cfg.modes);
-  allDomains = lib.attrNames cfg.domains ++ agentDomains ++ modeDomains;
+  sharedMcpDomains = lib.concatMap (s: lib.attrNames s.domains) (lib.attrValues cfg.sharedMcp);
+  allDomains = lib.attrNames cfg.domains ++ agentDomains ++ modeDomains ++ sharedMcpDomains;
 in
 {
   options.programs.agent-sandbox.domains = lib.mkOption {
@@ -241,6 +242,7 @@ in
         fixedDirs ? [ ],
         updateMode ? false,
         nixDaemon ? false,
+        daemonMode ? false,
       }:
       let
         homeMode = home != null;
@@ -299,7 +301,7 @@ in
               agentHome
               "/tmp"
               "/dev"
-            ];
+            ] ++ lib.optional daemonMode cfg.forwardedPortsDir;
 
             # bubblewrap shows the user's home read-only.
             read = sandboxSettings.systemPaths ++ [ "/proc" ] ++ lib.optional homeMode "~";

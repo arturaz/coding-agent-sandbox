@@ -132,12 +132,13 @@ let
 
   # The names of the sockets in the directory `$AGENT_SANDBOX_SOCKETS` of the sandbox:
   # to it, the agent sends a URL to open (`Opener` in agent-sandbox), a command to
-  # run outside the sandbox (`HostCommands`), or a request for an image of the
-  # clipboard (`Clipboard`).
+  # run outside the sandbox (`HostCommands`), a request for an image of the
+  # clipboard (`Clipboard`), or a shared MCP server request (`SharedMcp`).
   sockets = {
     opener = "open-url.sock";
     hostCommand = "host-command.sock";
     clipboard = "clipboard.sock";
+    sharedMcp = "shared-mcp.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -455,7 +456,10 @@ let
         ++ map (port: "the port of the host in ${port}, if it is set") forwardPorts
         ++ lib.mapAttrsToList (
           name: h: "ssh ${name}: any command as ${h.user}@${h.host}:${toString h.port}, with the key ${h.key}"
-        ) sshHosts;
+        ) sshHosts
+        ++ lib.optional (
+          !homeMode && cfg.sharedMcp != { }
+        ) "shared sandboxed MCP servers: ${lib.concatStringsSep ", " (lib.attrNames cfg.sharedMcp)} (programs.agent-sandbox.sharedMcp)";
     };
 
   # The agent in the sandbox. With `openNetwork`, it reaches all of the network, also
@@ -486,11 +490,13 @@ let
       install ? null,
       watched ? null,
       agentName ? name,
+      mcpDaemonSocket ? null,
       ...
     }@args:
     let
       p = parts args;
       inherit (p) hostCommands;
+      isMcpDaemon = mcpDaemonSocket != null;
 
       # The directories of the agents' home of which each project has its own
       # (`ProjectState` in agent-sandbox).
@@ -629,6 +635,7 @@ let
               fixed = p.fixedPaths;
               fixedDirs = p.installs;
               inherit openNetwork updateMode nixDaemon;
+              daemonMode = isMcpDaemon;
             }
             // lib.optionalAttrs homeMode { home.hidden = p.hidden; }
           );
@@ -670,9 +677,9 @@ let
         };
 
         # Not in the home mode, which sends data only to the agent's API, nor in the
-        # install sandbox. The open network asks nothing.
+        # install sandbox or an MCP daemon sandbox. The open network asks nothing.
         approval =
-          if !cfg.approvals.enable || homeMode || updateMode || openNetwork then
+          if !cfg.approvals.enable || homeMode || updateMode || openNetwork || isMcpDaemon then
             null
           else
             {
@@ -696,7 +703,7 @@ let
             };
 
         hostCommands =
-          if hostCommands == { } then
+          if hostCommands == { } || isMcpDaemon then
             null
           else
             {
@@ -719,9 +726,9 @@ let
               answerWait = hostCommandWait;
             };
 
-        # Not in the install sandbox: it does not need the clipboard.
+        # Not in the install sandbox or an MCP daemon sandbox: they do not need the clipboard.
         clipboard =
-          if !cfg.clipboardImages || updateMode then
+          if !cfg.clipboardImages || updateMode || isMcpDaemon then
             null
           else
             {
@@ -729,6 +736,20 @@ let
               bin = "${clipboardClient}/bin";
               socket = sockets.clipboard;
               answerWait = clipboardWait;
+            };
+
+        daemonSocket = mcpDaemonSocket;
+
+        # Shared sandboxed MCP servers (shared-mcp.nix). Not in the home mode, the
+        # install sandbox, or a daemon sandbox itself.
+        sharedMcp =
+          if cfg.sharedMcp == { } || homeMode || updateMode || isMcpDaemon then
+            null
+          else
+            {
+              receiver = lib.getExe sharedMcpHost;
+              bin = "${sharedMcpClient}/bin";
+              socket = sockets.sharedMcp;
             };
       };
     };
@@ -1010,6 +1031,94 @@ let
     })
   ];
 
+  # Runs an HTTP MCP server inside its peer sandbox and exposes it on
+  # `$AGENT_SANDBOX_SOCKETS/daemon.sock` once `127.0.0.1:$AGENT_MCP_PORT` accepts
+  # connections. Forwards TERM to the server so it closes its state cleanly.
+  sharedMcpEntrypoint =
+    name: server:
+    pkgs.writeShellApplication {
+      name = "agent-mcp-daemon-${name}";
+      runtimeInputs = [
+        pkgs.socat
+        pkgs.coreutils
+      ];
+
+      text = ''
+        server_pid=""
+        socat_pid=""
+        trap '
+          if [ -n "$socat_pid" ]; then kill "$socat_pid" 2>/dev/null || true; fi
+          if [ -n "$server_pid" ]; then
+            kill "$server_pid" 2>/dev/null || true
+            wait "$server_pid" 2>/dev/null || true
+          fi
+          exit 0
+        ' TERM INT
+        ${lib.escapeShellArgs server.command} &
+        server_pid=$!
+        while kill -0 "$server_pid" 2>/dev/null; do
+          if socat -u /dev/null "TCP:127.0.0.1:$AGENT_MCP_PORT" 2>/dev/null; then
+            socat -lf /dev/null "UNIX-LISTEN:$AGENT_SANDBOX_SOCKETS/daemon.sock,fork,unlink-early" "TCP:127.0.0.1:$AGENT_MCP_PORT" &
+            socat_pid=$!
+            break
+          fi
+          sleep 0.1
+        done
+        wait "$server_pid"
+        status=$?
+        if [ -n "$socat_pid" ]; then kill "$socat_pid" 2>/dev/null || true; fi
+        exit "$status"
+      '';
+    };
+
+  # Peer sandbox for one shared MCP server: project read-write, listed network domains
+  # (no agent APIs), no host commands or clipboard.
+  sharedMcpDaemon =
+    name: server:
+    sandboxed {
+      name = "agent-mcp-${name}";
+      program = sharedMcpEntrypoint name server;
+      readOnly = server.readOnly;
+      domains = server.domains;
+      homeDomains = { };
+      forwardPorts = [ ];
+      loginPages = [ ];
+      loginCodePages = { };
+      mcpDaemonSocket = "daemon.sock";
+    };
+
+  sharedMcpServerSettings = lib.mapAttrs (name: server: {
+    daemon = lib.getExe (sharedMcpDaemon name server);
+    inherit (server) endpoint transport readyTimeout;
+  }) cfg.sharedMcp;
+
+  # Host-side supervisor for shared MCP servers, run by socat on `sockets.sharedMcp`.
+  sharedMcpHost = scriptsCommand {
+    name = "agent-mcp-host";
+    subcommand = "agent-mcp-host";
+
+    settings = {
+      stateDir = "${state}/shared-mcp";
+      socat = lib.getExe pkgs.socat;
+      servers = sharedMcpServerSettings;
+    };
+  };
+
+  # Client command (`agent-mcp <name>`) used in `.mcp.json` / `.codex/config.toml` /
+  # `.agents/mcp_config.json`, both inside and outside `agent-sandbox`.
+  sharedMcpClient = scriptsCommand {
+    name = "agent-mcp";
+    subcommand = "agent-mcp";
+
+    settings = {
+      stateDir = "${state}/shared-mcp";
+      socket = sockets.sharedMcp;
+      socat = lib.getExe pkgs.socat;
+      mcpProxy = lib.getExe cfg.mcpProxyPackage;
+      servers = sharedMcpServerSettings;
+    };
+  };
+
   # Shows the requests that nono's proxy refused, outside the sandbox.
   denials = scriptsCommand {
     name = "agent-denials";
@@ -1066,6 +1175,7 @@ in
           commands
           ++ shellCommands
           ++ [ denials ]
+          ++ lib.optional (cfg.sharedMcp != { }) sharedMcpClient
           ++ lib.optional (cfg.approvals.command != null) cfg.approvals.command
           ++ lib.optional (cfg.summarize.command != null) cfg.summarize.command;
       };

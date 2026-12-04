@@ -389,3 +389,64 @@ with subtest("the system mode allows only the listed host-command verbs and opti
     checks += [f"check 0 {cmd}" for cmd in allowed]
     checks += [f"check 126 {cmd}" for cmd in refused]
     machine.succeed(shell("\n".join(checks), mode="system"))
+
+with subtest("shared MCP servers share one sandboxed daemon across agents and stop on last exit"):
+    import json
+
+    mcp_call = """
+import json, os, subprocess, sys, time
+hold = len(sys.argv) > 1 and sys.argv[1] == "hold"
+p = subprocess.Popen(
+    ["agent-mcp", "fake"],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+)
+def send(msg):
+    p.stdin.write(json.dumps(msg) + "\\n")
+    p.stdin.flush()
+send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
+init = json.loads(p.stdout.readline())
+assert "result" in init, init
+send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
+resp = json.loads(p.stdout.readline())
+text = resp["result"]["content"][0]["text"]
+if hold:
+    open(".mcp-client1-ready", "w").write(text)
+    while not os.path.exists(".mcp-client1-stop"):
+        time.sleep(0.1)
+else:
+    print(text)
+p.stdin.close()
+p.wait(timeout=10)
+"""
+    machine.succeed(as_alice(f"cat > ~/project/.mcp_client.py <<'EOF'\n{mcp_call}\nEOF"))
+    # Start client 1 in a background sandbox (detached from the test driver's pipes)
+    # and wait until it has queried the daemon.
+    machine.succeed(
+        as_alice(
+            "rm -f ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop && "
+            "cd ~/project && setsid -f agent-shell -c 'python3 .mcp_client.py hold' </dev/null >/tmp/mcp1.log 2>&1"
+        )
+    )
+    try:
+        machine.wait_until_succeeds("test -s /home/alice/project/.mcp-client1-ready", timeout=30)
+    except Exception:
+        print("mcp1.log:", machine.execute("cat /tmp/mcp1.log")[1])
+        print("daemon.log:", machine.execute("cat /home/alice/.local/state/agent-sandbox/shared-mcp/fake-*/daemon.log")[1])
+        raise
+    info1 = json.loads(machine.succeed("cat /home/alice/project/.mcp-client1-ready"))
+
+    # Start client 2 in a second sandbox while client 1 is still connected.
+    info2 = json.loads(machine.succeed(shell("python3 .mcp_client.py")).strip())
+    assert info1["instance_id"] == info2["instance_id"], f"clients used different daemons: {info1} vs {info2}"
+    assert info1["workspace"] == "/home/alice/project", f"wrong workspace: {info1}"
+    assert info1["can_read_ssh"] is False, f"daemon escaped sandbox: {info1}"
+
+    # After client 2 exits, the daemon stays alive while client 1 holds its lease.
+    state_glob = "/home/alice/.local/state/agent-sandbox/shared-mcp/fake-*"
+    machine.succeed(f"test -f {state_glob}/daemon.pid")
+
+    # Stop client 1; the daemon must stop immediately once the last lease closes.
+    machine.succeed(as_alice("touch ~/project/.mcp-client1-stop"))
+    machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=15)
+    machine.succeed(as_alice("rm -f ~/project/.mcp_client.py ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop"))
