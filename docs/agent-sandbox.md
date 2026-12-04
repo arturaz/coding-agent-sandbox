@@ -595,9 +595,10 @@ stops this.
 Thus only a mode with `nix` (`programs.agent-sandbox.modes.<name>.nix`) gets the
 daemon's socket: the mode `nix` and the open-network mode. The open network sends
 data anywhere already. In the other modes, bubblewrap shows the socket's directory
-empty, and on macOS nono's profile does not let the agent connect to it. There,
-`nix build`, `nix develop`, `nix eval` of a flake and `nix flake check` fail. The
-Nix programs in the store still run.
+empty, and on macOS nono's profile does not let the agent connect to it. Wrappers
+for the Nix commands (`nixDaemonCommands` in `nix/module/sandbox.nix`) also come
+first in `PATH`. They exit with status 126 and tell the agent to start a session in
+the `nix` mode instead. The Nix programs in the store still run.
 
 For work on a Nix project, run `claude-mode nix`. Its danger is `high`.
 

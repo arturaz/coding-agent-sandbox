@@ -223,8 +223,13 @@ with subtest("Java programs use nono's proxy and trust its CA"):
 with subtest("only a mode with nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket"))
-    machine.fail(shell("nix store ping --store daemon"))
+    status, out = machine.execute(shell("nix store ping --store daemon 2>&1"))
+    assert status == 126 and "agent-shell-mode nix" in out, f"no nix mode hint: {status} {out}"
+    # The real nix binary still cannot reach the daemon when called directly.
+    machine.fail(shell("$(type -aP nix | tail -n 1) store ping --store daemon"))
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket", mode="home", cwd="~"))
+    status, out = machine.execute(shell("nix-build --version 2>&1", mode="home", cwd="~"))
+    assert status == 126 and "agent-shell-mode nix" in out, f"no nix mode hint in home mode: {status} {out}"
     machine.succeed(shell("nix store ping --store daemon", mode="nix"))
 
 with subtest("the home mode reads the home, but not the keys, and changes nothing"):

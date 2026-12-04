@@ -70,6 +70,66 @@ let
   # with `nix` gets the daemon's socket (modes.nix).
   daemonSocket = "/nix/var/nix/daemon-socket";
 
+  # The Nix commands that talk to the Nix daemon. In a mode without `nix`, these
+  # wrappers come first in PATH. They point the agent to the nix mode. The real
+  # restriction is still hiding `daemonSocket` (Linux) and omitting it from Seatbelt
+  # (macOS).
+  nixDaemonCommands = [
+    "nix"
+    "nix-build"
+    "nix-channel"
+    "nix-collect-garbage"
+    "nix-copy-closure"
+    "nix-daemon"
+    "nix-env"
+    "nix-instantiate"
+    "nix-prefetch-url"
+    "nix-shell"
+    "nix-store"
+  ];
+
+  # A wrapper for each command in `nixDaemonCommands` when `nixDaemon` is false. It
+  # refuses the command and points the agent to a mode with `nix`.
+  noNixDaemonCommand =
+    agentName:
+    let
+      nixModes = lib.attrNames (lib.filterAttrs (_: m: m.nix) cfg.modes);
+
+      hint =
+        if cfg.modes ? nix && cfg.modes.nix.nix then
+          "Start a session in the nix mode instead: ${agentName}-mode nix."
+        else if nixModes != [ ] then
+          "Start a session in a mode with nix instead: ${
+            lib.concatMapStringsSep ", " (m: "${agentName}-mode ${m}") nixModes
+          }."
+        else
+          "Add a mode with nix = true in programs.agent-sandbox.modes.";
+    in
+    pkgs.writeShellApplication {
+      name = "agent-no-nix-daemon";
+      runtimeInputs = [ pkgs.coreutils ];
+
+      text = ''
+        name=$(basename "$0")
+        printf '%s: this sandbox does not connect to the Nix daemon. %s\n' "$name" ${lib.escapeShellArg hint} >&2
+        exit 126
+      '';
+    };
+
+  # The directory of the wrappers in `nixDaemonCommands`, each a link to
+  # `noNixDaemonCommand`.
+  noNixDaemonBin =
+    agentName:
+    let
+      cmd = noNixDaemonCommand agentName;
+    in
+    pkgs.runCommand "agent-no-nix-daemon-bin" { } ''
+      mkdir -p "$out/bin"
+      for name in ${lib.escapeShellArgs nixDaemonCommands}; do
+        ln -s ${lib.getExe cmd} "$out/bin/$name"
+      done
+    '';
+
   # The names of the sockets in the directory `$AGENT_SANDBOX_SOCKETS` of the sandbox:
   # to it, the agent sends a URL to open (`Opener` in agent-sandbox), a command to
   # run outside the sandbox (`HostCommands`), or a request for an image of the
@@ -458,6 +518,20 @@ let
           install = null;
         }
       );
+      # In a mode without `nix`, put `noNixDaemonBin` first in PATH. Then Nix commands
+      # point to the nix mode.
+      runProgram =
+        if nixDaemon || updateMode then
+          program
+        else
+          pkgs.writeShellApplication {
+            name = "${name}-run";
+
+            text = ''
+              export PATH="${noNixDaemonBin agentName}/bin''${PATH:+:$PATH}"
+              exec ${lib.getExe program} "$@"
+            '';
+          };
     in
     scriptsCommand {
       inherit name;
@@ -466,7 +540,7 @@ let
 
       settings = {
         inherit name;
-        program = lib.getExe program;
+        program = lib.getExe runProgram;
 
         # All agents without profiles share `cfg.home`, and each profile gets its own.
         inherit sandboxHome;
