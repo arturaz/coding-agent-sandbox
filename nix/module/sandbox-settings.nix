@@ -58,6 +58,12 @@ in
     # openSUSE: the CA certificates (/etc/ssl links to it).
     "/var/lib/ca-certificates"
 
+    # With systemd-resolved (Ubuntu): /etc/resolv.conf links to a file in it. Without
+    # it, nono's proxy cannot resolve names, and it answers each request with HTTP
+    # status 502. With the listed domains, the agent cannot use the resolver: it is on
+    # the loopback network of the system, and the agent has its own.
+    "/run/systemd/resolve"
+
     # NixOS: the programs of the system (PATH), and nix-ld's loader (NIX_LD), which the
     # agents' programs need (nix/nixos.nix).
     "/run/current-system"
