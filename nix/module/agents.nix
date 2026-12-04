@@ -15,6 +15,25 @@ let
   };
   sandboxSettings = import ./sandbox-settings.nix { inherit config lib pkgs; };
   homePaths = import ./home-paths.nix { inherit lib; };
+
+  # The status line of Claude Code and agy: the sandbox mode and the profile of the
+  # session (inside/status-line.sh). The agents read it from `--settings`, which comes
+  # before the user's settings. Thus it shows in all modes, also without the sandbox.
+  statusLine = pkgs.writeShellApplication {
+    name = "agent-status-line";
+    runtimeInputs = [ pkgs.jq ];
+    text = builtins.readFile ./inside/status-line.sh;
+  };
+
+  statusLineArgs = settings: [
+    "--settings"
+    (pkgs.writeText "agent-status-line.json" (builtins.toJSON { statusLine = settings; }))
+  ];
+
+  claudeArgs = statusLineArgs {
+    type = "command";
+    command = lib.getExe statusLine;
+  };
 in
 {
   programs.agent-sandbox.agents = {
@@ -23,8 +42,9 @@ in
       program = agents.claude {
         inherit (pkgs) nodejs;
         env.DISABLE_AUTOUPDATER = "1";
+        args = claudeArgs;
       };
-      unsandboxed = agents.claude unsandboxed;
+      unsandboxed = agents.claude (unsandboxed // { args = claudeArgs; });
 
       # The small model: the summaries are short. No tools, no MCP servers, and no saved
       # session.
@@ -287,7 +307,15 @@ in
     };
 
     agy = {
-      program = agents.agy;
+      # agy's own status line goes away: a command replaces it.
+      program = agents.agy.override {
+        args = statusLineArgs {
+          type = "command";
+          command = lib.getExe statusLine;
+          enabled = true;
+        };
+      };
+
       settings = [ ".gemini" ];
 
       # The instructions of all projects. agy reads both.
@@ -296,15 +324,16 @@ in
         ".gemini/AGENTS.md" = "";
       };
 
-      # Its settings run a command for the title (`title`) and allow commands
-      # (`permissions`). agy writes into them when the user trusts a project, thus
-      # they are not fixed. config.json turns plugins on. The MCP servers start
-      # commands, the hooks run commands, and the skills, workflows and plugins go
-      # into the context.
+      # Its settings run a command for the title (`title`) and the status line
+      # (`statusLine`), and allow commands (`permissions`). agy writes into them when
+      # the user trusts a project, thus they are not fixed. config.json turns plugins
+      # on. The MCP servers start commands, the hooks run commands, and the skills,
+      # workflows and plugins go into the context.
       watched = {
         json = {
           ".gemini/antigravity-cli/settings.json" = [
             [ "title" ]
+            [ "statusLine" ]
             [ "permissions" ]
           ];
 

@@ -336,15 +336,23 @@ with subtest("each profile has its own sandbox home, unsandboxed config dir and 
             as_alice(f"cd ~/project && printf 'CONFIRM\\n' | script -qec '{cmd} unsandboxed' /dev/null 2>&1")
         )
 
-    assert "config=/home/alice/.profiled-one" in run_unsandboxed("profiled-one-mode")
-    assert "config=/home/alice/.profiled-two" in run_unsandboxed("profiled-two-mode")
-    assert "config=/home/alice/.profiled-one" in run_unsandboxed("profiled-mode")
+    assert "config=/home/alice/.profiled-one mode=unsandboxed profile=one" in run_unsandboxed("profiled-one-mode")
+    assert "config=/home/alice/.profiled-two mode=unsandboxed profile=two" in run_unsandboxed("profiled-two-mode")
+    assert "config=/home/alice/.profiled-one mode=unsandboxed profile=one" in run_unsandboxed("profiled-mode")
 
     # An externally sandboxed profile starts without a terminal and without CONFIRM.
     ext_out = machine.succeed(as_alice("cd ~/project && profiled-external </dev/null 2>&1"))
     assert "profiled-external starts without agent-sandbox" in ext_out, f"no stderr notice: {ext_out}"
-    assert "config=/home/alice/.profiled-external" in ext_out, f"wrong config dir: {ext_out}"
+    assert "config=/home/alice/.profiled-external mode=external profile=external" in ext_out, f"wrong config dir: {ext_out}"
     assert "CONFIRM" not in ext_out, f"asked for confirmation: {ext_out}"
+
+    # Each command sets AGENT_SANDBOX_MODE and AGENT_SANDBOX_PROFILE for the status line.
+    assert machine.succeed(shell('printf "%s:%s" "$AGENT_SANDBOX_MODE" "${AGENT_SANDBOX_PROFILE:-}"')).strip() == "sandbox:"
+    assert machine.succeed(shell('printf "%s:%s" "$AGENT_SANDBOX_MODE" "${AGENT_SANDBOX_PROFILE:-}"', mode="nix")).strip() == "nix:"
+    assert machine.succeed(run_profiled("profiled-one", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox:one"
+    assert machine.succeed(run_profiled("profiled", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox:one"
+    assert machine.succeed(run_profiled("profiled-two-mode nix --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "nix:two"
+    assert machine.succeed(run_profiled("profiled-mode open-network --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "open-network:one"
 
     machine.succeed(as_alice("mkdir -p ~/.profiled-one ~/.profiled-two && echo s1 > ~/.profiled-one/creds.json && echo s2 > ~/.profiled-two/creds.json"))
     machine.fail(shell("grep -q s1 /home/alice/.profiled-one/creds.json", mode="home", cwd="~"))

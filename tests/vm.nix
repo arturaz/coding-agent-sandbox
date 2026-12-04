@@ -147,7 +147,7 @@ let
 
           agents.profiled = {
             program = pkgs.writeShellScriptBin "profiled" ''exec ${pkgs.bash}/bin/bash -c "$1"'';
-            unsandboxed = pkgs.writeShellScriptBin "profiled-unsandboxed" ''echo "config=$PROFILED_CONFIG_DIR"'';
+            unsandboxed = pkgs.writeShellScriptBin "profiled-unsandboxed" ''echo "config=$PROFILED_CONFIG_DIR mode=$AGENT_SANDBOX_MODE profile=$AGENT_SANDBOX_PROFILE"'';
             settings = [ ".profiled" ];
 
             unsandboxedConfigEnv = {

@@ -310,6 +310,16 @@ let
     libraries = [ pkgs.python3Packages.seccomp ];
   } (builtins.readFile ./inside/seccomp.py);
 
+  # The environment that tells the agent its mode (`sandbox`, a mode of modes.nix,
+  # `unsandboxed` or `external`) and its profile. The status line of the agents shows
+  # them (agents.nix). A null value gives no variable.
+  modeEnv =
+    { mode, profile }:
+    lib.filterAttrs (_: v: v != null) {
+      AGENT_SANDBOX_MODE = mode;
+      AGENT_SANDBOX_PROFILE = profile;
+    };
+
   # What the sandbox of `sandboxed` gives the agent, from the same arguments. Both
   # `sandboxed` and agent-mode's `--details` (`accessOf`) use it.
   parts =
@@ -457,9 +467,9 @@ let
         ++ lib.mapAttrsToList (
           name: h: "ssh ${name}: any command as ${h.user}@${h.host}:${toString h.port}, with the key ${h.key}"
         ) sshHosts
-        ++ lib.optional (
-          !homeMode && cfg.sharedMcp != { }
-        ) "shared sandboxed MCP servers: ${lib.concatStringsSep ", " (lib.attrNames cfg.sharedMcp)} (programs.agent-sandbox.sharedMcp)";
+        ++
+          lib.optional (!homeMode && cfg.sharedMcp != { })
+            "shared sandboxed MCP servers: ${lib.concatStringsSep ", " (lib.attrNames cfg.sharedMcp)} (programs.agent-sandbox.sharedMcp)";
     };
 
   # The agent in the sandbox. With `openNetwork`, it reaches all of the network, also
@@ -491,6 +501,8 @@ let
       watched ? null,
       agentName ? name,
       mcpDaemonSocket ? null,
+      mode ? null,
+      profile ? null,
       ...
     }@args:
     let
@@ -586,10 +598,14 @@ let
               stamp = "${cfg.stateDir}/update-checked/${agentName}";
             };
 
-        # The name of the sandbox, for the prompt of the shell (shellRc).
-        setEnv = sandboxSettings.setEnv sandboxHome homeMode // {
-          AGENT_SANDBOX_NAME = name;
-        };
+        # The name of the sandbox, for the prompt of the shell (shellRc). The mode and
+        # the profile, for the status line of the agents (agents.nix).
+        setEnv =
+          sandboxSettings.setEnv sandboxHome homeMode
+          // {
+            AGENT_SANDBOX_NAME = name;
+          }
+          // modeEnv { inherit mode profile; };
 
         access =
           if updateMode then
@@ -780,13 +796,20 @@ let
       sandboxHome ? cfg.home,
       projectStore ? cfg.projectStore,
       agentName ? name,
+      profile ? null,
     }:
     lib.mapAttrs (
       mode: m:
       spec
       // {
         name = if mode == "sandbox" then name else "${name}-${mode}";
-        inherit agentName sandboxHome projectStore;
+        inherit
+          agentName
+          sandboxHome
+          projectStore
+          mode
+          profile
+          ;
         openNetwork = m.network == "open";
         homeMode = m.files == "home";
         nixDaemon = m.nix;
@@ -826,6 +849,7 @@ let
       spec,
       unsandboxedEnv ? { },
       confirmation ? "Ask",
+      profile ? null,
     }:
     assert lib.elem confirmation [
       "Ask"
@@ -840,7 +864,13 @@ let
         settings = {
           inherit name confirmation;
           program = lib.getExe spec.unsandboxed;
-          env = unsandboxedEnv;
+
+          env =
+            unsandboxedEnv
+            // modeEnv {
+              mode = if confirmation == "Ask" then "unsandboxed" else "external";
+              inherit profile;
+            };
 
           settingsFiles = lib.mapAttrsToList (path: safe: {
             inherit path safe;
@@ -860,9 +890,17 @@ let
       projectStore ? cfg.projectStore,
       unsandboxedEnv ? { },
       agentName ? name,
+      profile ? null,
     }:
     let
-      unsandboxed = unsandboxedCommand { inherit name spec unsandboxedEnv; };
+      unsandboxed = unsandboxedCommand {
+        inherit
+          name
+          spec
+          unsandboxedEnv
+          profile
+          ;
+      };
     in
     scriptsCommand {
       name = "${name}-mode";
@@ -887,6 +925,7 @@ let
                 sandboxHome
                 projectStore
                 agentName
+                profile
                 ;
             });
 
@@ -928,14 +967,14 @@ let
       unsandboxedCommand {
         inherit name spec;
         commandName = name;
-        inherit (inst) unsandboxedEnv;
+        inherit (inst) unsandboxedEnv profile;
         confirmation = "External";
       }
     else
       sandboxed
         (sandboxModes {
           inherit name spec;
-          inherit (inst) sandboxHome projectStore;
+          inherit (inst) sandboxHome projectStore profile;
         }).sandbox;
 
   # For each agent instance: `<name>` (the main command), `<name>-mode` and
@@ -950,7 +989,12 @@ let
         (instanceMainCommand name inst)
         (modeCommand {
           inherit name spec;
-          inherit (inst) sandboxHome projectStore unsandboxedEnv;
+          inherit (inst)
+            sandboxHome
+            projectStore
+            unsandboxedEnv
+            profile
+            ;
         })
         (moveSettings name inst.sandboxHome spec)
       ]
@@ -980,7 +1024,12 @@ let
             name = agent;
             agentName = defaultName;
             inherit spec;
-            inherit (inst) sandboxHome projectStore unsandboxedEnv;
+            inherit (inst)
+              sandboxHome
+              projectStore
+              unsandboxedEnv
+              profile
+              ;
           })
           (moveSettings agent inst.sandboxHome spec)
         ]
@@ -1257,7 +1306,7 @@ in
         lib.mapAttrs (_: sandboxed) (sandboxModes {
           inherit name;
           spec = cfg.agents.${inst.agent};
-          inherit (inst) sandboxHome projectStore;
+          inherit (inst) sandboxHome projectStore profile;
         })
       ) cfg.agentInstances;
     };

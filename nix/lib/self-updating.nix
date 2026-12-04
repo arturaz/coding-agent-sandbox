@@ -140,12 +140,13 @@ in
       nodejs,
       prefix ? "$HOME/.local",
       env ? { },
+      args ? [ ],
     }:
     npm {
       name = "claude";
       title = "Claude Code";
       package = "@anthropic-ai/claude-code";
-      inherit nodejs prefix;
+      inherit nodejs prefix args;
 
       # Claude Code tells the user to move from npm to its native build. This repo
       # installs all agents with npm, into a prefix of its own choice: the native
@@ -164,28 +165,35 @@ in
       '';
     };
 
-  agy = mk {
-    name = "agy";
-    title = "The Antigravity CLI";
-    installer = "https://antigravity.google/cli/install.sh";
+  # `agy.override { args = [ ... ]; }` gives it arguments.
+  agy = lib.makeOverridable (
+    {
+      args ? [ ],
+    }:
+    mk {
+      name = "agy";
+      title = "The Antigravity CLI";
+      installer = "https://antigravity.google/cli/install.sh";
+      inherit args;
 
-    # It can update agy too, and show its versions.
-    installProgram = pkgs.writeShellApplication {
-      name = "agy-install";
+      # It can update agy too, and show its versions.
+      installProgram = pkgs.writeShellApplication {
+        name = "agy-install";
 
-      runtimeInputs = with pkgs; [
-        bash
-        coreutils
-        curl
-        gnused
-        gnugrep
-        gnutar
-        gzip
-      ];
+        runtimeInputs = with pkgs; [
+          bash
+          coreutils
+          curl
+          gnused
+          gnugrep
+          gnutar
+          gzip
+        ];
 
-      text = builtins.readFile ./agy-install.sh;
-    };
-  };
+        text = builtins.readFile ./agy-install.sh;
+      };
+    }
+  ) { };
 
   codex =
     {

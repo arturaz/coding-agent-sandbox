@@ -58,6 +58,13 @@ and your own). The prompt of each shell starts with the name of its sandbox (for
 `(agent-shell-system)`). Thus you see that you are in the sandbox, and in which
 sandbox.
 
+Claude Code and `agy` also show the sandbox mode and the profile in their status line
+(`inside/status-line.sh`, set through `--settings` in `nix/module/agents.nix`). Each
+command sets `AGENT_SANDBOX_MODE` (`sandbox`, a mode name, `unsandboxed`, or `external`).
+For a profiled agent, it also sets `AGENT_SANDBOX_PROFILE`. The status line shows
+`sandbox` in green, other modes and `outside sandbox` in yellow, and `UNSANDBOXED` in
+red.
+
 `claude`, `agent-shell` and their modes (except `unsandboxed`) run `agent-sandbox`
 (`scala/mains/AgentSandbox.scala`), which starts nono in bubblewrap, and
 the program in nono. Both files have a list of what the sandbox shows. `claude-mode`

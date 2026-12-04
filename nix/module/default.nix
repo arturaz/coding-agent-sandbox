@@ -41,6 +41,8 @@
 #   inside/osascript.sh: the agent's commands that read the images of the clipboard
 #   (`programs.agent-sandbox.clipboardImages`).
 # - inside/seccomp.py: Linux: no user namespaces, no input into the terminal.
+# - inside/status-line.sh: the status line of Claude Code and agy, with the sandbox
+#   mode and the profile.
 # - outside/clipboard-images-linux.sh, outside/clipboard-images-macos.sh: they give
 #   the agent's clipboard commands only the images of the clipboard.
 # - outside/approval-dialog-linux.sh, outside/approval-dialog-macos.sh: the dialog of
