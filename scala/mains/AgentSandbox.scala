@@ -580,18 +580,26 @@ object Main:
 
   /** Linux: fails with what to do when AppArmor does not let `bwrap` make the sandbox's
     * namespaces. Ubuntu (23.10 and later) lets only a program with an AppArmor profile
-    * make a user namespace, and its own /usr/bin/bwrap has one. A bwrap from the Nix
-    * store has none. Without this, bwrap says only "setting up uid map: Permission
-    * denied".
+    * make a user namespace. Ubuntu 24.04 loads none for /usr/bin/bwrap. A bwrap from the
+    * Nix store has none. Thus the check runs `bwrap` and does not look at its path. Without this, bwrap says only "setting
+    * up uid map: Permission denied".
     */
   def checkAppArmor(bwrap: os.Path): ScriptT[Unit] = async[ScriptT] {
     val setting = os.root / "proc" / "sys" / "kernel" / "apparmor_restrict_unprivileged_userns"
     val restricted = Files.readIfExists(setting).liftToScript.await.exists(_.trim == "1")
-    failUnless(!restricted || !bwrap.startsWith(os.root / "nix" / "store"))(
-      msg"AppArmor lets only programs with a profile make the sandbox ($setting is 1), and $bwrap has none. " +
-        "Install the system's bubblewrap (on Ubuntu: sudo apt install bubblewrap), set " +
-        "programs.agent-sandbox.linux.bwrap = \"/usr/bin/bwrap\", and switch again. See docs/linux.md."
-    ).await
+    if restricted then
+      // The smallest sandbox: bwrap makes a user namespace and runs `true` in it.
+      val proc = os.proc(bwrap, "--ro-bind", "/", "/", "true")
+      val (status, out) = Proc.output(proc, os.root, stderr = Stderr.IntoOutput).liftToScript.await
+      val fix =
+        if bwrap.startsWith(os.root / "nix" / "store") then
+          "Install the system's bubblewrap (on Ubuntu: sudo apt install bubblewrap), give it an AppArmor " +
+            "profile, set programs.agent-sandbox.linux.bwrap = \"/usr/bin/bwrap\", and switch again."
+        else show"Give $bwrap an AppArmor profile that does not confine it."
+      failUnless(status.isSuccess)(
+        msg"AppArmor lets only programs with a profile make the sandbox ($setting is 1), and $bwrap cannot make it: $out. " +
+          fix + " See docs/linux.md."
+      ).await
   }
 
   /** bwrap's arguments that show each of `paths` read-only at the same path, and an

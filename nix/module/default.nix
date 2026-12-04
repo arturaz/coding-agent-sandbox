@@ -128,7 +128,8 @@ in
       description = ''
         Linux: bubblewrap's program. On Ubuntu 23.10 and later, AppArmor lets only a
         program with a profile make the sandbox's namespaces: there, install the
-        system's bubblewrap and set `"/usr/bin/bwrap"` (docs/linux.md).
+        system's bubblewrap, give it a profile and set `"/usr/bin/bwrap"`
+        (docs/linux.md).
       '';
     };
 
