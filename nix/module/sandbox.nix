@@ -173,8 +173,6 @@ let
     runtimeInputs = [
       pkgs.coreutils
       pkgs.findutils
-      pkgs.gawk
-      pkgs.gnugrep
       pkgs.jq
       pkgs.openssl
     ];

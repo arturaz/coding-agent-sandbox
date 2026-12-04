@@ -18,8 +18,9 @@
 # - On Linux, Java connects to the proxy at 127.0.0.1. On macOS, Java connects at ::1
 #   (Seatbelt refuses Java's IPv6 socket to 127.0.0.1, and socat outside the sandbox
 #   forwards it).
-# - The proxy decrypts HTTPS with its CA. A truststore with the CAs of the JDK and
-#   nono's CA lets Java trust it. scala-cli gets it in its properties.
+# - The proxy decrypts HTTPS with its CA. A PKCS12 truststore built from
+#   SSL_CERT_FILE (the system CAs and nono's CA) lets Java trust it. scala-cli gets
+#   it in its properties.
 # - coursier (in scala-cli and Metals) reads the proxy's user and password from
 #   settings.xml in CS_MAVEN_HOME. It then lets the JDK send them to the proxy.
 # A failure gives a warning, and the agent starts all the same.
@@ -75,11 +76,6 @@ proxy() {
   if [[ -z ${HTTPS_PROXY:-} || -z ${SSL_CERT_FILE:-} ]]; then
     return 0
   fi
-  local keytool
-  if ! keytool=$(command -v keytool); then
-    no_network "There is no keytool (a JDK) in PATH."
-    return 0
-  fi
 
   # HTTPS_PROXY is http://<user>:<password>@127.0.0.1:<port>.
   local address=${HTTPS_PROXY#*://}
@@ -90,53 +86,16 @@ proxy() {
 
   progress "Makes the truststore and the proxy settings for Java."
 
-  # nono's CA: the certificate in the bundle with the subject nono-session-ca. nono
-  # adds it after the system's CAs. Thus the search starts at the end, and stops at the
-  # first match: one openssl for each certificate takes seconds.
-  local certs="$dir/certs"
-  mkdir -p "$certs"
-  local count
-  count=$(awk -v out="$certs/" '/BEGIN CERTIFICATE/ { n++ } n { print > (out n ".pem") } END { print n + 0 }' "$SSL_CERT_FILE") || return 1
-  local ca="" i
-  for ((i = count; i >= 1; i--)); do
-    if openssl x509 -noout -subject -in "$certs/$i.pem" 2>/dev/null | grep -q 'CN *= *nono-session-ca'; then
-      ca="$certs/$i.pem"
-      break
-    fi
-  done
-  if [[ -z $ca ]]; then
-    no_network "$SSL_CERT_FILE has no certificate of nono-session-ca."
-    return 0
-  fi
-
-  # The JDK's CAs: from the JDK that keytool belongs to. When keytool is a wrapper
-  # (for example alternatives on Linux, or the stub on macOS), ask java for java.home.
-  local jdk cacerts=""
-  jdk=$(dirname "$(dirname "$(realpath "$keytool")")")
-  if [[ -f $jdk/lib/security/cacerts ]]; then
-    cacerts="$jdk/lib/security/cacerts"
-  elif command -v java >/dev/null 2>&1; then
-    jdk=$(java -XshowSettings:properties -version 2>&1 | awk '!found && /^[[:space:]]*java\.home = / { sub(/^[[:space:]]*java\.home = /, ""); print; found = 1 }') || jdk=""
-    if [[ -n $jdk && -f $jdk/lib/security/cacerts ]]; then
-      cacerts="$jdk/lib/security/cacerts"
-    fi
-  fi
-  if [[ -z $cacerts ]]; then
-    no_network "Found no cacerts of the JDK."
-    return 0
-  fi
+  # Build a PKCS12 truststore from SSL_CERT_FILE (the system CAs and nono's CA).
+  # `-jdktrust` marks each certificate as trusted for Java. This avoids starting
+  # keytool (a JVM) on every session start.
   local truststore="$dir/truststore.p12"
-  cp "$cacerts" "$truststore" || return 1
-  chmod 600 "$truststore" || return 1
-
-  # keytool writes "Certificate was added" on stderr: only its error goes to the terminal.
   local out
-  if ! out=$(keytool -importcert -noprompt -alias nono-session-ca -file "$ca" \
-    -keystore "$truststore" -storepass changeit 2>&1); then
-    no_network "keytool failed: $out"
+  if ! out=$(openssl pkcs12 -export -nokeys -jdktrust anyExtendedKeyUsage \
+    -in "$SSL_CERT_FILE" -out "$truststore" -passout pass:changeit 2>&1); then
+    no_network "openssl failed: $out"
     return 0
   fi
-  rm -rf "$certs"
 
   # A password with the characters of XML would break the file. nono's is hexadecimal.
   if [[ ! $user$password =~ ^[A-Za-z0-9._-]+$ ]]; then

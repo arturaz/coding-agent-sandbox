@@ -196,7 +196,7 @@ with subtest("nono's proxy refuses a domain that is not listed"):
 with subtest("Java programs use nono's proxy and trust its CA"):
     machine.succeed(shell("grep -q '<host>127.0.0.1</host>' \"$CS_MAVEN_HOME/settings.xml\""))
     machine.succeed(shell("grep -q 'javax.net.ssl.trustStore=' \"$SCALA_CLI_CONFIG\""))
-    machine.succeed(shell("keytool -list -keystore \"$CS_MAVEN_HOME/truststore.p12\" -storepass changeit -alias nono-session-ca"))
+    machine.succeed(shell("keytool -list -v -keystore \"$CS_MAVEN_HOME/truststore.p12\" -storepass changeit | grep -q 'CN=nono-session-ca'"))
     java_check = (
         "import java.net.*;\n"
         "public class Check {\n"
@@ -208,17 +208,6 @@ with subtest("Java programs use nono's proxy and trust its CA"):
     )
     out = machine.succeed(shell(f"cat > /tmp/Check.java <<'EOF'\n{java_check}EOF\njava /tmp/Check.java"))
     assert "403" in out, f"Java did not get 403 from the proxy: {out}"
-    # When keytool is a wrapper (not a link into the JDK), java-network asks java for java.home.
-    machine.succeed(as_alice(
-        "mkdir -p ~/project/.jdk-wrap && "
-        "printf '#!/bin/sh\\nexec %s \"$@\"\\n' \"$(command -v keytool)\" > ~/project/.jdk-wrap/keytool && "
-        "chmod +x ~/project/.jdk-wrap/keytool"
-    ))
-    machine.succeed(as_alice(
-        "cd ~/project && PATH=\"$PWD/.jdk-wrap:$PATH\" agent-shell -c "
-        "'keytool -list -keystore \"$CS_MAVEN_HOME/truststore.p12\" -storepass changeit -alias nono-session-ca'"
-    ))
-    machine.succeed(as_alice("rm -r ~/project/.jdk-wrap"))
 
 with subtest("only a mode with nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
