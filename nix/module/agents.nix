@@ -25,14 +25,16 @@ let
     text = builtins.readFile ./inside/status-line.sh;
   };
 
-  statusLineArgs = settings: [
+  settingsArgs = name: settings: [
     "--settings"
-    (pkgs.writeText "agent-status-line.json" (builtins.toJSON { statusLine = settings; }))
+    (pkgs.writeText name (builtins.toJSON settings))
   ];
 
-  claudeArgs = statusLineArgs {
-    type = "command";
-    command = lib.getExe statusLine;
+  claudeArgs = settingsArgs "claude-settings.json" {
+    statusLine = {
+      type = "command";
+      command = lib.getExe statusLine;
+    };
   };
 in
 {
@@ -327,12 +329,19 @@ in
     };
 
     agy = {
-      # agy's own status line goes away: a command replaces it.
+      # A command replaces the status line of agy. Turn off the terminal sandbox of
+      # agy. On Linux, it needs a user namespace, and seccomp.py refuses user
+      # namespaces. On macOS, it runs Seatbelt inside the Seatbelt of nono. The
+      # sandbox of the agents already isolates agy.
       program = agents.agy.override {
-        args = statusLineArgs {
-          type = "command";
-          command = lib.getExe statusLine;
-          enabled = true;
+        args = settingsArgs "agy-settings.json" {
+          enableTerminalSandbox = false;
+
+          statusLine = {
+            type = "command";
+            command = lib.getExe statusLine;
+            enabled = true;
+          };
         };
       };
 

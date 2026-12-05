@@ -132,8 +132,10 @@ system calls to the agent and to all that it starts:
 
 Thus a sandbox in the sandbox that uses namespaces does not work. Codex starts with
 `sandbox_mode="danger-full-access"` (`nix/module/agents.nix`), because its own
-sandbox for its commands is bubblewrap. The `/sandbox` of Claude Code does not work
-either. The agents' sandbox does that work.
+sandbox for its commands is bubblewrap. agy starts with
+`enableTerminalSandbox = false` (`nix/module/agents.nix`), because its own
+terminal sandbox uses namespaces on Linux. The `/sandbox` of Claude Code does not
+work either. The agents' sandbox does that work.
 
 On macOS, there are no namespaces. The filter for the terminal is not there yet.
 
