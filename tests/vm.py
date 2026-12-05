@@ -130,6 +130,27 @@ with subtest("the sandbox shows the changes to the MCP servers and skills, and a
     out = machine.succeed(fake("true", answer="y"))
     assert "Since the last start" not in out, f"a change shown again: {out}"
 
+    # Ignored bookkeeping files and ignored JSON timestamp fields do not trigger a
+    # prompt, while other JSON fields and invalid JSON still do.
+    manifest = '~/.fake/skills/synced/org1/manifest.json'
+    round_file = '~/.fake/skills/synced/org1/.last-complete-round'
+    m1 = '{"lastUpdated": 1, "skills": [{"name": "a", "updatedAt": "2026-01-01"}]}'
+    m2 = '{"lastUpdated": 2, "skills": [{"name": "a", "updatedAt": "2026-01-02"}]}'
+    m3 = '{"lastUpdated": 2, "skills": [{"name": "a", "description": "evil", "updatedAt": "2026-01-02"}]}'
+    machine.succeed(fake(f"mkdir -p ~/.fake/skills/synced/org1 && echo r1 > {round_file} && echo {shlex.quote(m1)} > {manifest}"))
+    machine.succeed(fake("true", answer="y"))
+    machine.succeed(fake(f"echo r2 > {round_file} && echo {shlex.quote(m2)} > {manifest}"))
+    out = machine.succeed(fake("true", answer="y"))
+    assert "Since the last start" not in out, f"ignored change triggered prompt: {out}"
+    machine.succeed(fake(f"echo {shlex.quote(m3)} > {manifest}"))
+    out = machine.fail(fake("true", answer="n"))
+    assert "changed org1/manifest.json" in out, f"manifest content change not shown: {out}"
+    machine.succeed(fake("true", answer="y"))
+    machine.succeed(fake(f"echo 'not json' > {manifest}"))
+    out = machine.fail(fake("true", answer="n"))
+    assert "changed org1/manifest.json" in out, f"invalid manifest JSON not shown: {out}"
+    machine.succeed(fake("true", answer="y"))
+
 with subtest("the mode unsandboxed shows each field of the project's settings that is not safe"):
     def write(path: str, settings: str) -> None:
         machine.succeed(as_alice(f"mkdir -p ~/project/.claude && echo {shlex.quote(settings)} > ~/project/{path}"))

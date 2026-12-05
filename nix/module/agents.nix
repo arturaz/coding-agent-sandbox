@@ -218,6 +218,26 @@ in
         # it changes without an agent, frequently.
         summarized.".claude/skills/synced" =
           "Claude Code downloads the skills of your claude.ai organization into this directory, and replaces them when the organization changes them. Each session of each project reads these skills as instructions, and can run their scripts. An agent in the sandbox can also change these files. If your organization did not change its skills, examine these files.";
+
+        ignore = [
+          # Claude Code writes a sync round ID here on each skill sync, even when no
+          # skill changed. It does not read this file as a skill or script.
+          ".claude/skills/synced/*/.last-complete-round"
+        ];
+
+        ignoreJson = {
+          # Claude Code updates these timestamps in manifest.json on each skill sync,
+          # even when no skill changed. The sandbox still watches all other fields
+          # (names, descriptions, and any unknown field).
+          ".claude/skills/synced/*/manifest.json" = [
+            [ "lastUpdated" ]
+            [
+              "skills"
+              "*"
+              "updatedAt"
+            ]
+          ];
+        };
       };
 
       # The sessions of each project: transcripts and memory (projects/<path name>/, the

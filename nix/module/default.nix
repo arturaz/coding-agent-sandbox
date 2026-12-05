@@ -496,6 +496,32 @@ in
                       without the hashes.
                     '';
                   };
+
+                  ignore = lib.mkOption {
+                    type = types.listOf (types.strMatching "[^/].*");
+                    default = [ ];
+
+                    description = ''
+                      Files in `trees` (relative to the agents' home) that the sandbox
+                      skips. A `*` segment matches one directory or file name. Use this
+                      only for bookkeeping files that the agent does not read as
+                      instructions or code.
+                    '';
+                  };
+
+                  ignoreJson = lib.mkOption {
+                    type = types.attrsOf (types.listOf (types.listOf types.str));
+                    default = { };
+
+                    description = ''
+                      JSON files in `trees` (relative to the agents' home), each with
+                      the key paths to skip, outermost first. A `*` segment in the file
+                      path matches one directory or file name. A `"*"` key matches each
+                      field of an object or each item of an array. The sandbox compares
+                      all other fields of the file, and hashes the file when it is not
+                      valid JSON.
+                    '';
+                  };
                 };
               };
             };
@@ -628,6 +654,28 @@ in
           && lib.any (tree: lib.hasPrefix "${tree}/" "${dir}/") agent.watched.trees;
         message = "programs.agent-sandbox.agents.${name}.watched.summarized: ${dir} is not a relative path in its watched.trees, without a / at the end.";
       }) (lib.attrNames agent.watched.summarized)
+    ) config.programs.agent-sandbox.agents
+  )
+  ++ lib.concatLists (
+    lib.mapAttrsToList (
+      name: agent:
+      let
+        isInTrees =
+          path:
+          path != ""
+          && !lib.hasPrefix "/" path
+          && !lib.hasSuffix "/" path
+          && lib.all (part: part != "" && part != "." && part != "..") (lib.splitString "/" path)
+          && lib.any (tree: lib.hasPrefix "${tree}/" "${path}/") agent.watched.trees;
+      in
+      map (path: {
+        assertion = isInTrees path;
+        message = "programs.agent-sandbox.agents.${name}.watched.ignore: ${path} is not a relative path in its watched.trees, without \".\", \"..\", \"//\" or a trailing /.";
+      }) agent.watched.ignore
+      ++ lib.mapAttrsToList (path: keysList: {
+        assertion = isInTrees path && lib.all (keys: keys != [ ]) keysList;
+        message = "programs.agent-sandbox.agents.${name}.watched.ignoreJson: ${path} must be a relative path in its watched.trees with non-empty key paths.";
+      }) agent.watched.ignoreJson
     ) config.programs.agent-sandbox.agents
   )
   ++ lib.concatLists (

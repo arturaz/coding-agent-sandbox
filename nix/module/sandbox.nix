@@ -589,8 +589,9 @@ let
               # The state at the last start, outside the agents' home.
               stamp = "${cfg.stateDir}/watched/${agentName}.json";
               json = lib.mapAttrsToList (path: keys: { inherit path keys; }) watched.json;
-              inherit (watched) trees;
+              inherit (watched) trees ignore;
               summarized = lib.mapAttrsToList (path: about: { inherit path about; }) watched.summarized;
+              ignoreJson = lib.mapAttrsToList (path: keys: { inherit path keys; }) watched.ignoreJson;
 
               review = {
                 # The accepted states, outside the agents' home: the agent cannot change

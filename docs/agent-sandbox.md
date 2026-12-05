@@ -812,6 +812,10 @@ directory, without the hashes. Claude Code downloads the skills of the user's
 claude.ai organization into `~/.claude/skills/synced`, thus that directory changes
 without an agent. But each session reads these skills as instructions, and an agent
 can change them too. Thus the sandbox still shows each file and asks.
+The sandbox skips files in `watched.ignore` (such as `.last-complete-round`). For JSON
+files in `watched.ignoreJson` (such as `manifest.json`), the sandbox skips only the
+listed fields. It still compares every other field, and hashes the file when it is not
+valid JSON.
 A change that you did not make came from an agent in the sandbox, maybe from a prompt
 injection in another project.
 

@@ -135,6 +135,16 @@ let
 
               trees = [ ".fake/skills" ];
               summarized.".fake/skills/synced" = "The fake agent syncs these skills.";
+              ignore = [ ".fake/skills/synced/*/.last-complete-round" ];
+
+              ignoreJson.".fake/skills/synced/*/manifest.json" = [
+                [ "lastUpdated" ]
+                [
+                  "skills"
+                  "*"
+                  "updatedAt"
+                ]
+              ];
             };
             unsandboxed = pkgs.writeShellScriptBin "fake-unsandboxed" "echo started without the sandbox";
 

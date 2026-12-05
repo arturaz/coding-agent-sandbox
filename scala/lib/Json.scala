@@ -105,6 +105,33 @@ object Json:
           else fields.get(key.unwrap).toVector.flatMap(value => leavesAt(value, rest, at / key.unwrap))
         )
 
+  /** `json` without the values at `keys`, outermost key first. The key `*` stands for
+    * each field of an object or each item of an array. Missing keys change nothing.
+    */
+  def without(json: ujson.Value, keys: List[JsonKey]): ujson.Value = keys match
+    case Nil => json
+
+    case key :: Nil =>
+      json match
+        case ujson.Obj(fields) =>
+          if key.unwrap == "*" then ujson.Obj()
+          else ujson.Obj.from(fields.view.filterKeys(_ != key.unwrap))
+
+        case ujson.Arr(_) if key.unwrap == "*" => ujson.Arr()
+
+        case other => other
+
+    case key :: rest =>
+      json match
+        case ujson.Obj(fields) =>
+          if key.unwrap == "*" then ujson.Obj.from(fields.view.mapValues(without(_, rest)))
+          else
+            ujson.Obj.from(fields.map((name, value) => if name == key.unwrap then name -> without(value, rest) else name -> value))
+
+        case ujson.Arr(items) if key.unwrap == "*" => ujson.Arr.from(items.map(without(_, rest)))
+
+        case other => other
+
   /** `text` as JSON, if it is. */
   def read(text: String): Option[ujson.Value] = scala.util.Try(ujson.read(text)).toOption
 

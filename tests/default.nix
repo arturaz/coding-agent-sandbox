@@ -105,6 +105,22 @@ let
       programs.agent-sandbox.agents.claude.watched.summarized.".claude/plugins" = "Not watched.";
     };
 
+    "an ignored file that is not watched" = withAllAgents {
+      programs.agent-sandbox.agents.claude.watched.ignore = [ ".claude/plugins/x" ];
+    };
+
+    "an ignoreJson path that is not watched" = withAllAgents {
+      programs.agent-sandbox.agents.claude.watched.ignoreJson.".claude/plugins/manifest.json" = [
+        [ "a" ]
+      ];
+    };
+
+    "an ignoreJson entry with an empty key path" = withAllAgents {
+      programs.agent-sandbox.agents.claude.watched.ignoreJson.".claude/skills/synced/*/manifest.json" = [
+        [ ]
+      ];
+    };
+
     "a domain of all agents that an agent has too" = withAllAgents {
       programs.agent-sandbox.domains."api.anthropic.com" = access.readOnly;
     };

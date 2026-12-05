@@ -393,6 +393,28 @@ final case class NonoApproval(socket: os.Path, timeout: Seconds)
   */
 final case class WatchedJson(path: os.RelPath, keys: Vector[Vector[JsonKey]]) derives upickle.default.Reader
 
+/** A relative path pattern in `Watch.trees`. A `*` segment matches one directory or
+  * file name.
+  */
+object WatchedPathPattern extends TextNewtype:
+  extension (pattern: WatchedPathPattern)
+    def matches(path: os.RelPath): Boolean =
+      val parts = pattern.unwrap.split('/').toVector
+      parts.length == path.segments.length &&
+        parts.zip(path.segments).forall((p, s) => p == "*" || p == s)
+type WatchedPathPattern = WatchedPathPattern.Type
+
+/** A JSON file pattern in `Watch.trees`, and the key paths in it that `Watch` skips.
+  *
+  * @param path
+  *   The path pattern relative to the agents' home.
+  * @param keys
+  *   For each skipped value, its keys, outermost first. `*` stands for each field of
+  *   an object or each item of an array (`Json.without`).
+  */
+final case class WatchedJsonIgnore(path: WatchedPathPattern, keys: Vector[Vector[JsonKey]])
+    derives upickle.default.Reader
+
 /** What the sandbox compares with the last start, before it starts the agent (the
   * agent's `watched` in nix/module/default.nix): the files in the agents' home that
   * all sessions of all projects use, which the agent can change (MCP servers, skills).
@@ -403,6 +425,11 @@ final case class WatchedJson(path: os.RelPath, keys: Vector[Vector[JsonKey]]) de
   * @param trees
   *   Files and directories, relative to the agents' home. For each file in them, the
   *   sandbox compares its SHA-256.
+  * @param ignore
+  *   Files in `trees` that the sandbox skips.
+  * @param ignoreJson
+  *   JSON files in `trees` whose non-ignored JSON leaves the sandbox compares instead
+  *   of their SHA-256.
   * @param summarized
   *   Directories in `trees` that the report of the changes shows in short.
   * @param sha256sum
@@ -412,6 +439,8 @@ final case class Watch(
     stamp: os.Path,
     json: Vector[WatchedJson],
     trees: Vector[os.RelPath],
+    ignore: Vector[WatchedPathPattern],
+    ignoreJson: Vector[WatchedJsonIgnore],
     summarized: Vector[Summarized],
     sha256sum: os.Path,
     review: Review
@@ -1179,11 +1208,31 @@ object Main:
             if os.isDir(p, followLinks = false) then os.walk(p, followLinks = false).filterNot(os.isDir(_, followLinks = false))
             else Vector(p)
           )
+          .filterNot(f => watch.ignore.exists(_.matches(f.relativeTo(home))))
       )
       .await
-    val links = IO.blocking(files.filter(os.isLink(_)).map(l => show"${l.relativeTo(home)} -> ${os.readLink(l).toString}")).await
-    val hashes = Files.sha256(watch.sha256sum, files.filterNot(os.isLink(_))).await
-    (values ++ links ++ hashes.map(h => show"${h.file.relativeTo(home)}: sha256 ${h.hash}")).distinct.sorted.map(WatchedLine(_))
+    val (links, regular) = IO.blocking(files.partition(os.isLink(_))).await
+    val linkLines = IO.blocking(links.map(l => show"${l.relativeTo(home)} -> ${os.readLink(l).toString}")).await
+    val (jsonFiles, hashFiles) = regular.partition(f => watch.ignoreJson.exists(_.path.matches(f.relativeTo(home))))
+    val (parsedJsonLines, unparsedJsonFiles) = jsonFiles
+      .traverse { file =>
+        val rel = file.relativeTo(home)
+        val ignored = watch.ignoreJson.filter(_.path.matches(rel)).flatMap(_.keys)
+        Files.readIfExists(file).map { text =>
+          text.flatMap(Json.read) match
+            case Some(json) =>
+              val stripped = ignored.foldLeft(json)((acc, keys) => Json.without(acc, keys.toList))
+              Left(Json.leaves(stripped, JsonPath("")).map(leaf => show"$rel: ${leaf.line}"))
+
+            // Not valid JSON: fail closed and hash the file.
+            case None => Right(file)
+        }
+      }
+      .await
+      .partitionMap(identity)
+    val hashes = Files.sha256(watch.sha256sum, hashFiles ++ unparsedJsonFiles).await
+    (values ++ linkLines ++ parsedJsonLines.flatten ++ hashes.map(h => show"${h.file.relativeTo(home)}: sha256 ${h.hash}")).distinct.sorted
+      .map(WatchedLine(_))
   }
 
   /** The lines of the values of `watch.json` in `home`: `<file>: <path> = <value>`. */
@@ -1229,6 +1278,12 @@ object Main:
     if trees.nonEmpty then
       val copy = os.proc(review.coreutils / "cp", "-a", "--parents", "--", trees.map(_.toString), copies)
       val _ = Proc.capture(copy, home).await
+      IO.blocking(
+        os.walk(copies, followLinks = false)
+          .filterNot(os.isDir(_, followLinks = false))
+          .filter(f => watch.ignore.exists(_.matches(f.relativeTo(copies))))
+          .foreach(f => { val _ = os.remove(f) })
+      ).await
     val valueLines = watchedValues(home, watch).await
     IO.blocking(os.write(values, valueLines.map(line => show"$line\n").mkString)).await
     val _ = reviewJj(review, "file", "track", "--include-ignored", "home", "values.txt").await
@@ -1245,8 +1300,10 @@ object Main:
     * not start, gives a warning.
     */
   def showChanges(review: Review): IO[Unit] =
+    // `env` looks up the command on `reviewEnv`'s PATH (Scala Native's ProcessBuilder
+    // looks up on the parent's PATH only).
     Proc
-      .foreground(os.proc(review.command.unwrap), review.repo, reviewEnv(review))
+      .foreground(os.proc(review.coreutils / "env", "--", review.command.unwrap), review.repo, reviewEnv(review))
       .attempt
       .flatMap {
         case Right(status) if status.isSuccess => IO.unit
@@ -1310,12 +1367,13 @@ object Main:
           came.filterNot(summarized).map(line => show"   + $line")
 
         // For each summarized directory with changes: its message, then one line for
-        // each file. A file with a line that went away and a line that came changed.
+        // each file. A file that was in `old` and is still in `current` changed.
         val summaries = watch.summarized.flatMap { s =>
-          val goneFiles = gone.filter(_.isIn(s.path)).map(_.file).toSet
-          val cameFiles = came.filter(_.isIn(s.path)).map(_.file).toSet
-          val files = (goneFiles ++ cameFiles).toVector.sortBy(_.toString).map { file =>
-            val kind = if !goneFiles(file) then "new" else if !cameFiles(file) then "removed" else "changed"
+          val oldFiles = old.filter(_.isIn(s.path)).map(_.file).toSet
+          val currentFiles = current.filter(_.isIn(s.path)).map(_.file).toSet
+          val changedFiles = (gone.filter(_.isIn(s.path)) ++ came.filter(_.isIn(s.path))).map(_.file).toSet
+          val files = changedFiles.toVector.sortBy(_.toString).map { file =>
+            val kind = if !oldFiles(file) then "new" else if !currentFiles(file) then "removed" else "changed"
             show"       $kind ${file.relativeTo(s.path)}"
           }
           if files.isEmpty then Vector.empty else show"   ~ ${s.path}: ${s.about}" +: files
