@@ -124,8 +124,10 @@ proxy() {
 EOF
 
   # `jdk.http.auth.tunneling.disabledSchemes`: the JDK sends the proxy's password
-  # (Basic) for HTTPS only without Basic there.
+  # (Basic) for HTTPS only without Basic there. `-javaagent`: the JDK ignores
+  # `https.proxyUser` and `https.proxyPassword` unless a program sets an Authenticator.
   cat >>"$options" <<EOF || return 1
+"-javaagent:$JAVA_PROXY_AUTH_AGENT"
 -Dhttps.proxyHost=$proxy_host
 -Dhttps.proxyPort=$port
 -Dhttp.proxyHost=$proxy_host

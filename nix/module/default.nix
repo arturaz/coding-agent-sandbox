@@ -36,7 +36,7 @@
 # The scripts are in two directories, by where they run. A script in `inside/` runs
 # in the sandbox, thus the agent can change what it does or not run it. A check
 # that keeps something from the agent goes into a script in `outside/`.
-# - inside/java-network.sh: the Java programs' home and proxy.
+# - inside/java-network.sh, inside/ProxyAuthAgent.java: the Java programs' home and proxy.
 # - inside/clipboard-request.sh, inside/wl-paste.sh, inside/xclip.sh,
 #   inside/osascript.sh: the agent's commands that read the images of the clipboard
 #   (`programs.agent-sandbox.clipboardImages`).

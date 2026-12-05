@@ -166,6 +166,20 @@ let
     '';
   };
 
+  # A small Java agent that installs a default Authenticator for nono's proxy
+  # (inside/ProxyAuthAgent.java). Compiled to Java 8 bytecode so any JDK loads it.
+  javaProxyAuthAgent =
+    pkgs.runCommand "java-proxy-auth.jar"
+      {
+        nativeBuildInputs = [ pkgs.jdk_headless ];
+      }
+      ''
+        cp ${./inside/ProxyAuthAgent.java} ProxyAuthAgent.java
+        javac --release 8 -Xlint:-options -d . ProxyAuthAgent.java
+        printf 'Manifest-Version: 1.0\nPremain-Class: ProxyAuthAgent\n' > MANIFEST.MF
+        jar cfm "$out" MANIFEST.MF ProxyAuthAgent*.class
+      '';
+
   # Runs in the sandbox before the agent. It gives the Java programs the agent's home
   # and nono's proxy (`Config.javaNetwork` in agent-sandbox).
   javaNetwork = pkgs.writeShellApplication {
@@ -177,6 +191,10 @@ let
       pkgs.jq
       pkgs.openssl
     ];
+
+    runtimeEnv = {
+      JAVA_PROXY_AUTH_AGENT = "${javaProxyAuthAgent}";
+    };
 
     text = builtins.readFile ./inside/java-network.sh;
   };

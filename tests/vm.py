@@ -201,13 +201,20 @@ with subtest("Java programs use nono's proxy and trust its CA"):
         "import java.net.*;\n"
         "public class Check {\n"
         "  public static void main(String[] args) throws Exception {\n"
-        "    try { new URI(\"https://example.com\").toURL().openConnection().getInputStream(); }\n"
+        "    try { new URI(args[0]).toURL().openConnection().getInputStream(); }\n"
         "    catch (Exception e) { System.out.println(e); }\n"
         "  }\n"
         "}\n"
     )
-    out = machine.succeed(shell(f"cat > /tmp/Check.java <<'EOF'\n{java_check}EOF\njava /tmp/Check.java"))
+    def java_get(url: str) -> str:
+        return machine.succeed(shell(f"cat > /tmp/Check.java <<'EOF'\n{java_check}EOF\njava /tmp/Check.java {shlex.quote(url)}"))
+
+    out = java_get("https://example.com")
     assert "403" in out, f"Java did not get 403 from the proxy: {out}"
+    # Listed domain: ProxyAuthAgent authenticates to the proxy (no 407). The VM has no
+    # DNS, so the proxy answers 502 after accepting the credentials.
+    out = java_get("https://repo1.maven.org/maven2/")
+    assert "407" not in out and "502" in out, f"Java did not authenticate to the proxy: {out}"
 
 with subtest("only a mode with nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
