@@ -11,7 +11,6 @@
 #   - the binary: scala-cli without network (`--offline`), from a copy of that cache.
 {
   lib,
-  stdenv,
   clangStdenv,
   scala-cli,
   jdk25,
@@ -58,11 +57,6 @@ let
   # --suppress-outdated-dependency-warning: without it, scala-cli looks up the newest
   # version of each dependency (its maven-metadata.xml). That file would go into `deps`
   # and change its hash with every release upstream.
-  # Linux: without it, the linker marks the stack executable (an assembler file of
-  # Scala Native's GC lacks the note), and under MemoryDenyWriteExecute no thread can be
-  # started. macOS's linker does not know the option.
-  linking = lib.optionalString stdenv.hostPlatform.isLinux "--native-linking -Wl,-z,noexecstack";
-
   scalaCli = ''
     export HOME=$TMPDIR/home
     export SCALA_CLI_HOME=$HOME/scala-cli
@@ -70,7 +64,7 @@ let
     export COURSIER_CONFIG_DIR=$HOME/coursier-config
     scala-cli --power package --server=false --java-home ${jdk} \
       --suppress-outdated-dependency-warning \
-      --suppress-directives-in-multiple-files-warning ${linking} \
+      --suppress-directives-in-multiple-files-warning \
       ${lib.escapeShellArgs projectFiles} ${lib.escapeShellArgs dirs} -o ${lib.escapeShellArg name} -f'';
 
   # Every project file's directives (dependencies, versions, platform), in the name of

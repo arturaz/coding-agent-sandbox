@@ -138,10 +138,8 @@ enum Newlines:
 
 object Proc:
 
-  /** Waits for `proc` to exit without spinning a CPU core. Uses `onExit()` instead of
-    * `waitFor()`. In Scala Native 0.5.12, `CompletableFuture.Signaller.isReleasable` has
-    * an operator precedence bug that makes untimed `CompletableFuture.get()` (which
-    * `Process.waitFor()` calls on Linux and macOS) spin at 100% CPU.
+  /** Waits for `proc` to exit and returns its exit status. Uses `onExit()` so it does
+    * not block a thread.
     */
   private def waitFor(proc: os.SubProcess): IO[ExitStatus] =
     IO.async[ExitStatus] { cb =>
@@ -238,13 +236,9 @@ object Proc:
   /** The command line, for messages. */
   def render(proc: os.proc): CommandLine = CommandLine.of(proc)
 
-  /** Canceling (e.g. Ctrl-C) kills it (the Resource's release). Never use os-lib's
-    * `destroyOnExit` (its default). It registers a shutdown hook, and Scala Native's
-    * `Runtime.addShutdownHook` replaces cats-effect's SIGINT/SIGTERM handlers with its
-    * own, which exits at once. Ctrl-C would then skip every release: the child stays
-    * running, and the terminal's settings and temporary files are not restored. This is
-    * the only place where this program starts processes. Nothing may call
-    * `addShutdownHook`.
+  /** Starts `proc` as a managed resource. Canceling (for example Ctrl-C) kills it. Uses
+    * `destroyOnExit = false` so `Resource.make` owns the child process instead of a
+    * shutdown hook.
     */
   private def spawned(
       proc: os.proc,

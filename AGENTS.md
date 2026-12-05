@@ -102,8 +102,7 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   `@param <name>` line in the Scaladoc: what it holds, and when it is empty or `None`.
 - Scala Native: JVM-only APIs (`System.console`, `sun.misc.Signal`, Java's
   `sys.props`) do not link or are not set. Use `scala.scalanative.posix`/`libc` or a
-  program. Processes only through `Proc` (a shutdown hook would break the releases of
-  Ctrl-C, `scala/lib/Proc.scala` says why).
+  program. Start processes only through `Proc`.
 - The compiler has `-Werror` with `-Wnonunit-statement` and `-Wvalue-discard`
   (`project.scala`): a deliberate discard says `: Unit`, or `val _ =` inside `async`.
 - Never make a directory with the name `test/`: scala-cli takes it for test sources.

@@ -10,7 +10,7 @@
 // program is a native binary, thus the JDK does not run it.
 // Scala Native: a native binary that starts in milliseconds, with no JVM.
 //> using platform scala-native
-//> using nativeVersion 0.5.12
+//> using nativeVersion 0.5.13
 //> using nativeMode release-fast
 // `::` before the version: the library's Scala Native build.
 //> using dep io.github.arturaz::yantl::0.4.3

@@ -123,23 +123,12 @@ object Files:
     os.write(file, text, perms = "rw-------")
   }
 
-  /** Writes `text` into `file`, opened write-only (as the shell's `>`), e.g. a sysfs
-    * attribute. Not `os.write`: on Scala Native, `java.nio`'s `FileChannel.open` (which
-    * os-lib's writes go through) opens every channel read-write (`O_RDWR`, through
-    * `RandomAccessFile`). sysfs refuses that for write-only attributes (a driver's
-    * `unbind`), even to root. `FileOutputStream` opens `O_WRONLY`. Scala Native's
-    * https://github.com/scala-native/scala-native/issues/5260 (its addendum).
-    */
-  def writeOnly(file: os.Path, text: String): IO[Unit] =
-    IO.blocking(scala.util.Using.resource(java.io.FileOutputStream(file.toIO))(_.write(text.getBytes("UTF-8"))))
-
   /** Adds `text` at the end of `file`, and makes the file and the missing directories
-    * above it. The file opens with `O_APPEND` (`FileOutputStream`, not `os.write.append`:
-    * see `writeOnly`), thus a short write of two processes at the same time does not mix.
+    * above it with mode 0700.
     */
   def append(file: os.Path, text: String): IO[Unit] = IO.blocking {
     os.makeDir.all(file / os.up, perms = "rwx------")
-    scala.util.Using.resource(java.io.FileOutputStream(file.toIO, true))(_.write(text.getBytes("UTF-8")))
+    os.write.append(file, text)
   }
 
   /** A process output that appends each line to `file` (with `pid` in brackets) and
