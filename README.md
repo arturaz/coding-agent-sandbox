@@ -47,7 +47,8 @@ With `programs.agent-sandbox.profiles`, one agent can have multiple isolated log
 (for example, `claude-personal` and `claude-work`). Each profile gets its own sandbox
 home, commands and unsandboxed config directory. Set `default = true` on one profile
 so that `claude` uses it. Set `externallySandboxed = true` on a profile when an
-outside sandbox already contains it and it must start without agent-sandbox.
+outside sandbox already contains it and it must start without agent-sandbox. Such a
+profile has no `-mode` command.
 
 Also `agent-shell` (a shell in the same sandbox, to see what the agents see),
 `agent-denials` (the requests that the proxy refused, to find a missing domain) and

@@ -1098,7 +1098,8 @@ programs.agent-sandbox.profiles.claude = {
 ```
 
 Each profile gets its own commands (`claude-personal`, `claude-personal-mode`,
-`claude-personal-move-settings`, and the same for `work`) and its own directories:
+`claude-personal-move-settings`, and the same for `work`, except for a profile with
+`externallySandboxed`, see below) and its own directories:
 
 - **Its own sandbox home** under `programs.agent-sandbox.profilesDir`
   (`<agent>-<profile>/home`). One profile cannot read the login, settings or history of
@@ -1122,8 +1123,12 @@ directly from its unsandboxed install (`programs.agent-sandbox.unsandboxedPrefix
 with its profile config directory, without `CONFIRM`. It resolves symlinked `PATH`
 entries (such as `~/.nix-profile/bin` into `/nix/store/.../bin`). Thus the outside
 sandbox finds those tools even when it hides symlink intermediates. It writes one line
-to stderr before the agent starts. This requires an agent with an `unsandboxed` program
-and `programs.agent-sandbox.allowUnsandboxed = true`.
+to stderr before the agent starts, and the status line shows `externally sandboxed`.
+The profile has no `-mode` and no `-move-settings` command (`claude-work-mode` does not
+exist): the modes of agent-sandbox do not work in the outside sandbox, and the profile
+does not use the sandbox's home. Thus a summarizer entry for it has no mode. This
+requires an agent with an `unsandboxed` program and
+`programs.agent-sandbox.allowUnsandboxed = true`.
 
 ## Summaries
 

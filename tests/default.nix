@@ -308,6 +308,23 @@ let
       ];
     };
 
+    "a summarizer with a mode on an externally sandboxed profile" = withAllAgents {
+      programs.agent-sandbox = {
+        profiles.claude = {
+          personal.default = true;
+          work.externallySandboxed = true;
+        };
+
+        summarize.order = [
+          {
+            agent = "claude";
+            profile = "work";
+            mode = "open-network";
+          }
+        ];
+      };
+    };
+
     "a summarizer two times" = withAllAgents {
       programs.agent-sandbox.summarize.order = [
         { agent = "claude"; }

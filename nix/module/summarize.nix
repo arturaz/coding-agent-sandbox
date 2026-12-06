@@ -4,8 +4,8 @@
 # next. With `--agent`, `--profile` and `--mode`, it asks only that agent. Each entry
 # names an agent, a profile and a mode. Without a mode, the agent starts with its main
 # command (`<agent>` or `<agent>-<profile>`): in its sandbox, or outside it when an
-# outside sandbox contains its profile. With a mode, it starts as `<agent>-mode <mode>`
-# does. It gets `agents.<name>.summarizeArgs` (no tools), and the prompt and the text as
+# outside sandbox contains its profile. Such a profile has no modes. With a mode, it
+# starts as `<agent>-mode <mode>` does. It gets `agents.<name>.summarizeArgs` (no tools), and the prompt and the text as
 # `summarizeProtocol` says. It starts in an empty directory of its own, thus it reads no
 # project's instructions. See docs/agent-sandbox.md.
 {
@@ -54,7 +54,8 @@ let
         description = ''
           The mode's name in `programs.agent-sandbox.modes`. Null: the main command of
           the agent or of the profile (the mode `sandbox`, or no agent-sandbox on a
-          profile with `externallySandboxed`).
+          profile with `externallySandboxed`). A profile with `externallySandboxed` has
+          no modes, thus its mode is null.
         '';
       };
     };
@@ -89,7 +90,10 @@ let
         "${at}: ${what} cannot summarize (programs.agent-sandbox.agents.${e.agent}.summarizeArgs is null)."
       ++
         lib.optional (e.mode != null && !(cfg.modes ? ${e.mode}))
-          "${at}: ${what}: ${e.mode} is not a mode (${lib.concatStringsSep ", " (lib.attrNames cfg.modes)}).";
+          "${at}: ${what}: ${e.mode} is not a mode (${lib.concatStringsSep ", " (lib.attrNames cfg.modes)})."
+      ++
+        lib.optional (e.mode != null && cfg.agentInstances.${name}.externallySandboxed)
+          "${at}: ${what}: an outside sandbox contains it (externallySandboxed), thus it has no modes. Remove the mode.";
 
   command = scriptsCommand {
     name = "agent-summarize";

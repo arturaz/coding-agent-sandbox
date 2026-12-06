@@ -13,7 +13,7 @@ jq -r '
   | (
     if $mode == "" then "no agent-sandbox" | red
     elif $mode == "unsandboxed" then "UNSANDBOXED" | red
-    elif $mode == "external" then "outside sandbox" | yellow
+    elif $mode == "external" then "externally sandboxed" | yellow
     elif $mode == "sandbox" then "sandbox" | green
     else "sandbox: \($mode)" | yellow
     end

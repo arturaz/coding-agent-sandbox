@@ -16,7 +16,9 @@
 #   own install, after the user types CONFIRM (agent-unsandboxed). A profile with
 #   `externallySandboxed = true` also runs `agent-unsandboxed` directly as `<agent>-<profile>`
 #   (and `<agent>` / `claudeVscodeWrapper` when it is the default profile), without the
-#   CONFIRM question.
+#   CONFIRM question. Such a profile has no `-mode` and no `-move-settings` command: the
+#   modes of agent-sandbox do not work in the outside sandbox, and the profile does not
+#   use the sandbox's home.
 # `<agent>-move-settings` moves the agent's settings from the user's home into the
 # sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
 # sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
@@ -1087,35 +1089,48 @@ let
           inherit (inst) sandboxHome projectStore profile;
         }).sandbox;
 
-  # For each agent instance: `<name>` (the main command), `<name>-mode` and
-  # `<name>-move-settings`.
+  # `<name>-mode` and `<name>-move-settings` of an agent instance. `agentName` is the
+  # instance's name. None when an outside sandbox contains the instance: the modes of
+  # agent-sandbox do not work in it, and the instance does not use the sandbox's home.
+  instanceSandboxCommands =
+    {
+      name,
+      agentName,
+      inst,
+    }:
+    let
+      spec = cfg.agents.${inst.agent};
+    in
+    lib.optionals (!inst.externallySandboxed) [
+      (modeCommand {
+        inherit name agentName spec;
+        inherit (inst)
+          sandboxHome
+          projectStore
+          unsandboxedEnv
+          profile
+          ;
+      })
+      (moveSettings name inst.sandboxHome spec)
+    ];
+
+  # For each agent instance: `<name>` (the main command), and `instanceSandboxCommands`.
   instanceCommands = lib.concatLists (
     lib.mapAttrsToList (
       name: inst:
-      let
-        spec = cfg.agents.${inst.agent};
-      in
-      [
-        (instanceMainCommand name inst)
-        (modeCommand {
-          inherit name spec;
-          inherit (inst)
-            sandboxHome
-            projectStore
-            unsandboxedEnv
-            profile
-            ;
-        })
-        (moveSettings name inst.sandboxHome spec)
-      ]
+      [ (instanceMainCommand name inst) ]
+      ++ instanceSandboxCommands {
+        inherit name inst;
+        agentName = name;
+      }
     ) cfg.agentInstances
   );
 
   # For each active agent with profiles: `<agent>`, `<agent>-mode` and
-  # `<agent>-move-settings` alias to its default profile.
+  # `<agent>-move-settings` alias to its default profile (`instanceSandboxCommands`).
   profileAliasCommands = lib.concatLists (
     lib.mapAttrsToList (
-      agent: spec:
+      agent: _:
       let
         defaultEntry = defaultInstanceOf agent;
       in
@@ -1130,19 +1145,12 @@ let
             mkdir -p "$out/bin"
             ln -s ${lib.getExe defaultCommand} "$out/bin/${agent}"
           '')
-          (modeCommand {
-            name = agent;
-            agentName = defaultName;
-            inherit spec;
-            inherit (inst)
-              sandboxHome
-              projectStore
-              unsandboxedEnv
-              profile
-              ;
-          })
-          (moveSettings agent inst.sandboxHome spec)
         ]
+        ++ instanceSandboxCommands {
+          name = agent;
+          agentName = defaultName;
+          inherit inst;
+        }
       )
     ) cfg.activeAgents
   );
@@ -1408,16 +1416,19 @@ in
 
       description = ''
         The command of each mode (modes.nix) of each agent instance, by the instance's
-        name and the mode's name: what `<name>-mode <mode>` starts.
+        name and the mode's name: what `<name>-mode <mode>` starts. None for an instance
+        that an outside sandbox contains.
       '';
 
       default = lib.mapAttrs (
         name: inst:
-        lib.mapAttrs (_: sandboxed) (sandboxModes {
-          inherit name;
-          spec = cfg.agents.${inst.agent};
-          inherit (inst) sandboxHome projectStore profile;
-        })
+        lib.optionalAttrs (!inst.externallySandboxed) (
+          lib.mapAttrs (_: sandboxed) (sandboxModes {
+            inherit name;
+            spec = cfg.agents.${inst.agent};
+            inherit (inst) sandboxHome projectStore profile;
+          })
+        )
       ) cfg.agentInstances;
     };
 
