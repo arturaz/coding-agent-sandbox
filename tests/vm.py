@@ -634,7 +634,9 @@ p.wait(timeout=10)
     state_glob = "/home/alice/.local/state/agent-sandbox/shared-mcp/fake-*"
     machine.succeed(f"test -f {state_glob}/daemon.pid")
 
-    # Stop client 1; the daemon must stop immediately once the last lease closes.
+    # Stop client 1. The daemon must stop at once when the last lease closes: in less
+    # time than `stopWait` (scala/mains/AgentMcp.scala), after which a daemon that did
+    # not stop gets SIGKILL.
     machine.succeed(as_alice("touch ~/project/.mcp-client1-stop"))
-    machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=15)
+    machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=4)
     machine.succeed(as_alice("rm -f ~/project/.mcp_client.py ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop"))

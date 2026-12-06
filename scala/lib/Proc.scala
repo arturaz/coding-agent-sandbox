@@ -9,6 +9,7 @@ import _root_.cps.monads.catsEffect.given
 import scala.concurrent.duration.*
 import scala.scalanative.libc.signal as libc
 import scala.scalanative.posix.{errno, fcntl, signal, stdlib, unistd}
+import scala.scalanative.posix.sys.wait as posixWait
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 import yantl.Newtype
@@ -448,11 +449,23 @@ object Proc:
       case (false, true) => IO.sleep(1.millis) >> awaitSession(pid, deadline)
     }
 
-  /** Whether any process in process group `pgid` is still alive. */
-  def isProcessGroupAlive(pgid: Pid): IO[Boolean] = IO.blocking {
-    if pgid.unwrap <= 1 then false
-    else signal.kill(-pgid.unwrap, 0) == 0 || errno.errno != errno.ESRCH
-  }
+  /** Whether any process in process group `pgid` is still alive. When the group's
+    * leader is a child of this process (`spawnDetached`) and it exited, this reaps it
+    * first: a zombie still counts as a member of its group.
+    */
+  def isProcessGroupAlive(pgid: Pid): IO[Boolean] =
+    if pgid.unwrap <= 1 then IO.pure(false)
+    else
+      reapExited(pgid) >> IO.blocking {
+        signal.kill(-pgid.unwrap, 0) == 0 || errno.errno != errno.ESRCH
+      }
+
+  /** Collects the exit status of `pid` when it is a child of this process that exited,
+    * without waiting. For another process, it does nothing (waitpid() fails with
+    * ECHILD).
+    */
+  private def reapExited(pid: Pid): IO[Unit] =
+    IO { val _ = posixWait.waitpid(pid.unwrap, null, posixWait.WNOHANG) }
 
   /** Sends SIGTERM to process group `pgid`, waits up to `waitSeconds` for it to exit,
     * then sends SIGKILL if any process remains.
