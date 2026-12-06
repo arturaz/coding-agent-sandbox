@@ -144,6 +144,7 @@ let
           agents.fake = {
             program = pkgs.writeShellScriptBin "fake" ''exec ${pkgs.bash}/bin/bash -c "$1"'';
             settings = [ ".fake" ];
+            homeDomains."fake.test" = (import ../nix/module/lib.nix { inherit (pkgs) lib; }).readOnly;
 
             watched = {
               json.".fake.json" = [
@@ -169,6 +170,11 @@ let
             };
             unsandboxed = pkgs.writeShellScriptBin "fake-unsandboxed" "echo started without the sandbox";
 
+            resume = {
+              flag = "--conversation";
+              join = "equals";
+            };
+
             install = {
               program = pkgs.writeShellScriptBin "fake-install" (builtins.readFile ./fake-install.sh);
               installed = ".local/bin/fake";
@@ -178,8 +184,18 @@ let
 
           agents.profiled = {
             program = pkgs.writeShellScriptBin "profiled" ''exec ${pkgs.bash}/bin/bash -c "$1"'';
-            unsandboxed = pkgs.writeShellScriptBin "profiled-unsandboxed" ''echo "config=$PROFILED_CONFIG_DIR mode=$AGENT_SANDBOX_MODE profile=$AGENT_SANDBOX_PROFILE"'';
+            unsandboxed = pkgs.writeShellScriptBin "profiled-unsandboxed" ''
+              if [ "$#" -gt 0 ]; then
+                exec ${pkgs.bash}/bin/bash -c "$1"
+              fi
+              echo "config=$PROFILED_CONFIG_DIR mode=$AGENT_SANDBOX_MODE profile=$AGENT_SANDBOX_PROFILE"
+            '';
             settings = [ ".profiled" ];
+
+            resume = {
+              flag = "--resume";
+              join = "space";
+            };
 
             unsandboxedConfigEnv = {
               var = "PROFILED_CONFIG_DIR";

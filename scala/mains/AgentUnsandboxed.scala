@@ -55,13 +55,16 @@ enum Confirmation derives upickle.default.Reader:
   * @param confirmation
   *   Whether to ask for `CONFIRM` (`Ask`) or start directly because an outside sandbox
   *   contains the agent (`External`).
+  * @param resume
+  *   How to print a resume command after interactive exit. None: do not print one.
   */
 final case class Config(
     name: CommandName,
     program: os.Path,
     env: Env,
     settingsFiles: Vector[SettingsFile],
-    confirmation: Confirmation
+    confirmation: Confirmation,
+    resume: Option[ResumeSpec]
 ) derives upickle.default.Reader
 
 object Main:
@@ -135,6 +138,8 @@ object Main:
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[Config](file).await
+    val prefix = SessionResume.takePrefix(config.name).liftToScript.await
+    val interactive = SessionResume.isInteractive.liftToScript.await
 
     val execEnv = config.confirmation match
       case Confirmation.Ask =>
@@ -163,5 +168,26 @@ object Main:
           .liftToScript
           .await
         resolvedPathEnv(config.env).liftToScript.await
-    Proc.exec(CommandWords(Vector(config.program.toString) ++ args.unwrap), env = execEnv).await
+
+    val commandWords = Vector(config.program.toString) ++ args.unwrap
+    (config.resume, interactive) match
+      case (Some(resumeSpec), true) =>
+        SessionResume.tempSessionFile
+          .use { sessionFile =>
+            async[IO] {
+              val resumeEnv = sessionFile.fold(Map.empty[String, String])(f =>
+                Map(SessionResume.sessionFileVar.unwrap -> f.inside.toString)
+              )
+              val status = Proc
+                .foreground(os.proc(commandWords), os.pwd, env = Env(execEnv.unwrap ++ resumeEnv))
+                .await
+              sessionFile.traverse_(sf => SessionResume.printResume(prefix, resumeSpec, sf.host)).await
+              status.toExitCode
+            }
+          }
+          .liftToScript
+          .await
+
+      case _ =>
+        Proc.exec(CommandWords(commandWords), env = execEnv).await
   }

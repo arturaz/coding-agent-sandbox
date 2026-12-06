@@ -56,6 +56,10 @@ let
       programs.agent-sandbox.enabledAgents = [ "not-an-agent" ];
     };
 
+    "an agent resume flag with spaces" = withAllAgents {
+      programs.agent-sandbox.agents.claude.resume.flag = "--resume foo";
+    };
+
     "a domain that is not a name" = withAllAgents {
       programs.agent-sandbox.domains."Not_A_Domain" = access.readOnly;
     };

@@ -613,6 +613,8 @@ final case class Config(
       * home and nono's proxy (nix/module/inside/java-network.sh).
       */
     javaNetwork: os.Path,
+    /** None: do not print a resume command after exit. */
+    resume: Option[ResumeSpec],
     backend: Backend
 ) derives upickle.default.Reader
 
@@ -1533,6 +1535,8 @@ object Main:
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[Config](file).await
+    val prefix = SessionResume.takePrefix(config.name).liftToScript.await
+    val interactive = SessionResume.isInteractive.liftToScript.await
     val home = IO(os.home).await
     // The install sandbox starts in the agents' home.
     val cwd = config.access match
@@ -1680,50 +1684,82 @@ object Main:
         project.filter(_ => daemonPort.isDefined).map(p => "AGENT_MCP_WORKSPACE" -> p.toString)
     )
     val baseEnv = environment(config.keepEnv, config.setEnv).await
-    val session = Session(
-      config = config,
-      cwd = cwd,
-      home = home,
-      project = project,
-      extraDirs = extraDirs,
-      extraHidden = extraHidden,
-      forwarded = forwarded,
-      socketDir = socketDir,
-      daemonSocketDir = daemonSocketDir,
-      daemonPort = daemonPort,
-      approvalSocket = approvalSocket,
-      env = Env(baseEnv.unwrap ++ daemonEnv.unwrap),
-      profile = profileInHome(config.nono, home, profileFile(config.nono, profileDir, approvalSocket), projectRules, nonoApproval)
-        .liftToScript
-        .await,
-      program =
-        withCommands(
-          config.forwarding.shell,
-          opener,
-          Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
-          CliWord.of(config.program)
-        ) ++ args.unwrap.map(CliWord(_))
-    )
-    val sandbox = config.backend match
-      case b: Backend.Bubblewrap => bubblewrap(session, b).await
+    val resolvedProfile = profileInHome(
+      config.nono,
+      home,
+      profileFile(config.nono, profileDir, approvalSocket),
+      projectRules,
+      nonoApproval
+    ).liftToScript.await
+    val baseProgram =
+      withCommands(
+        config.forwarding.shell,
+        opener,
+        Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
+        CliWord.of(config.program)
+      ) ++ args.unwrap.map(CliWord(_))
+    def buildCommand(sessionFile: Option[SessionFile]): IO[CommandWords] =
+      val resumeEnv = sessionFile.fold(Map.empty[String, String])(f =>
+        Map(SessionResume.sessionFileVar.unwrap -> f.inside.toString)
+      )
+      val session = Session(
+        config = config,
+        cwd = cwd,
+        home = home,
+        project = project,
+        extraDirs = extraDirs,
+        extraHidden = extraHidden,
+        forwarded = forwarded,
+        socketDir = socketDir,
+        daemonSocketDir = daemonSocketDir,
+        daemonPort = daemonPort,
+        approvalSocket = approvalSocket,
+        env = Env(baseEnv.unwrap ++ daemonEnv.unwrap ++ resumeEnv),
+        profile = resolvedProfile,
+        program = baseProgram
+      )
+      val sandboxIo = config.backend match
+        case b: Backend.Bubblewrap => bubblewrap(session, b)
 
-      case b: Backend.Seatbelt => seatbelt(session, b).await
-
-    onceFileToConsume.traverse_(DirPolicy.consumeOnce).liftToScript.await
+        case b: Backend.Seatbelt => seatbelt(session, b)
+      sandboxIo.map(sandbox =>
+        CommandWords(
+          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(dirApprovalOutside(approvalOutside(sandbox))))))
+            .map(_.unwrap)
+        )
+      )
     val hostDirApproveEnv = Env(
       project.map(p => DirPolicy.projectEnvVar.unwrap -> p.toString).toMap ++
         Option.when(config.network == Network.Open)(DirPolicy.openNetworkEnvVar.unwrap -> "1")
     )
-    progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
-    // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
-    Proc
-      .exec(
-        CommandWords(
-          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(dirApprovalOutside(approvalOutside(sandbox))))))
-            .map(_.unwrap)
-        ),
-        Some(cwd),
-        env = hostDirApproveEnv
-      )
-      .await
+    (config.resume, interactive) match
+      case (Some(resumeSpec), true) =>
+        val insideHome = (config.backend, config.access) match
+          case (_: Backend.Bubblewrap, Access.Project | Access.Update) => home
+
+          case (_: Backend.Bubblewrap, Access.Home) => config.sandboxHome
+
+          case (_: Backend.Seatbelt, _) => config.sandboxHome
+        SessionResume
+          .sandboxSessionFile(config.sandboxHome, insideHome, Pid(pid))
+          .use { sessionFile =>
+            async[IO] {
+              val cmd = buildCommand(sessionFile).await
+              onceFileToConsume.traverse_(DirPolicy.consumeOnce).await
+              progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
+              // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
+              val status = Proc.foreground(os.proc(cmd.unwrap), cwd, env = hostDirApproveEnv).await
+              sessionFile.traverse_(sf => SessionResume.printResume(prefix, resumeSpec, sf.host)).await
+              status.toExitCode
+            }
+          }
+          .liftToScript
+          .await
+
+      case _ =>
+        val cmd = buildCommand(None).liftToScript.await
+        onceFileToConsume.traverse_(DirPolicy.consumeOnce).liftToScript.await
+        progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
+        // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
+        Proc.exec(cmd, Some(cwd), env = hostDirApproveEnv).await
   }

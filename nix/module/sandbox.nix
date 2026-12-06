@@ -355,6 +355,16 @@ let
     libraries = [ pkgs.python3Packages.seccomp ];
   } (builtins.readFile ./inside/seccomp.py);
 
+  formatResume =
+    r:
+    if r == null then
+      null
+    else
+      {
+        inherit (r) flag;
+        join = if r.join == "equals" then "Equals" else "Space";
+      };
+
   # The environment that tells the agent its mode (`sandbox`, a mode of modes.nix,
   # `unsandboxed` or `external`) and its profile. The status line of the agents shows
   # them (agents.nix). A null value gives no variable.
@@ -561,6 +571,7 @@ let
       mode ? null,
       profile ? null,
       consumeOnce ? true,
+      resume ? null,
       ...
     }@args:
     let
@@ -684,6 +695,7 @@ let
             "Project";
 
         javaNetwork = lib.getExe javaNetwork;
+        resume = if updateMode || isMcpDaemon then null else formatResume resume;
 
         backend =
           if isDarwin then
@@ -991,6 +1003,8 @@ let
           settingsFiles = lib.mapAttrsToList (path: safe: {
             inherit path safe;
           }) spec.safeProjectSettings;
+
+          resume = formatResume (spec.resume or null);
         };
       }
     else
@@ -1184,6 +1198,7 @@ let
         program = shellProgram;
         install = null;
         watched = null;
+        resume = null;
       };
     in
     lib.mapAttrsToList

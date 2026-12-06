@@ -86,6 +86,11 @@ in
         ".claude.json"
       ];
 
+      resume = {
+        flag = "--resume";
+        join = "space";
+      };
+
       # The fields of the project's settings that cannot run a command, load code, or
       # let the agent do more without a question. `claude-mode unsandboxed` shows all
       # other fields. This is an allowlist because each release of Claude Code can
@@ -346,6 +351,11 @@ in
       };
 
       settings = [ ".gemini" ];
+
+      resume = {
+        flag = "--conversation";
+        join = "equals";
+      };
 
       # The instructions of all projects. agy reads both.
       fixedFiles = {

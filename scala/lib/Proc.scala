@@ -282,13 +282,15 @@ object Proc:
     * behind. Ctrl-C is back to normal when the program exits.
     */
   def foreground(proc: os.proc, cwd: os.Path, env: Env = Env.empty): IO[ExitStatus] =
-    // The previous disposition (the SIGINT handler of cats-effect's runtime, which
-    // cancels the program) is put back afterwards.
-    Resource
-      .make(IO(libc.signal(libc.SIGINT, libc.SIG_IGN)))(previous =>
-        IO(libc.signal(libc.SIGINT, previous)).void
-      )
-      .surround(status(proc, cwd, env = env))
+    spawned(proc, cwd, os.Inherit, os.Inherit, os.Inherit, env).use { p =>
+      // Ignore SIGINT only after spawn: POSIX resets caught handlers to SIG_DFL across
+      // exec, whereas SIG_IGN stays ignored in the child and its subprocesses.
+      Resource
+        .make(IO(libc.signal(libc.SIGINT, libc.SIG_IGN)))(previous =>
+          IO(libc.signal(libc.SIGINT, previous)).void
+        )
+        .surround(waitFor(p))
+    }
 
   /** Starts `proc` in the background (its output goes to the terminal) and does not
     * wait for it. The caller ends it (`destroy()`) or lets it run. It is not killed

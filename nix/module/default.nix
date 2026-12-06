@@ -611,6 +611,37 @@ in
                 and history.
               '';
             };
+
+            resume = lib.mkOption {
+              default = null;
+
+              description = ''
+                How to resume a session of this agent. When set, interactive sessions save
+                the session ID from the status line and print a copy-pasteable resume
+                command after the agent exits. Null: do not print a resume command.
+              '';
+
+              type = types.nullOr (
+                types.submodule {
+                  options = {
+                    flag = lib.mkOption {
+                      type = types.strMatching "--?[A-Za-z0-9-]+";
+                      description = "The agent option that resumes a session by ID (for example, `--resume` or `--conversation`).";
+                    };
+
+                    join = lib.mkOption {
+                      type = types.enum [
+                        "space"
+                        "equals"
+                      ];
+
+                      default = "space";
+                      description = "How to join the option and the session ID: `space` (`--resume <id>`) or `equals` (`--conversation=<id>`).";
+                    };
+                  };
+                }
+              );
+            };
           };
         })
       );

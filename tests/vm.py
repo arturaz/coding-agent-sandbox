@@ -640,3 +640,106 @@ p.wait(timeout=10)
     machine.succeed(as_alice("touch ~/project/.mcp-client1-stop"))
     machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=4)
     machine.succeed(as_alice("rm -f ~/project/.mcp_client.py ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop"))
+
+with subtest("interactive sessions print a copy-pasteable resume command"):
+    import re
+
+    uuid1 = "11111111-2222-3333-4444-555555555555"
+    uuid2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+    def run_tty(cmd: str, cwd: str = "~/project", stdin_text: str = "") -> str:
+        return machine.succeed(
+            as_alice(f"cd {cwd} && printf %s {shlex.quote(stdin_text)} | script -qec {shlex.quote(cmd)} /dev/null 2>&1")
+        ).replace("\r\n", "\n")
+
+    def assert_resume(out: str, expected: str) -> None:
+        clean = re.sub(r"\x1b\[[0-9;]*m", "", out)
+        assert "Resume with:\n" in clean, f"missing Resume with header in: {clean!r}"
+        lines = [line.strip() for line in clean.splitlines()]
+        assert expected in lines, f"expected {expected!r} in {lines!r}"
+
+    def write_id(sid: str) -> str:
+        return f'printf "%s\\n" {shlex.quote(sid)} > "$AGENT_SANDBOX_SESSION_FILE"'
+
+    # agy-style equals join across default sandbox, mode, extra dir, and home mode.
+    assert_resume(run_tty(f"fake {shlex.quote(write_id(uuid1))}"), f"fake --conversation={uuid1}")
+    assert_resume(run_tty(f"fake-mode nix -- {shlex.quote(write_id(uuid1))}"), f"fake-mode nix -- --conversation={uuid1}")
+    assert_resume(
+        run_tty(f"fake-mode nix --ro /tmp/nix-dir-ro -- {shlex.quote(write_id(uuid1))}"),
+        f"fake-mode nix --ro /tmp/nix-dir-ro -- --conversation={uuid1}",
+    )
+    assert_resume(
+        run_tty(f"fake-mode home -- {shlex.quote(write_id(uuid1))}", cwd="~"),
+        f"fake-mode home -- --conversation={uuid1}",
+    )
+
+    # claude-style space join across profiles, aliases, modes, external, and unsandboxed.
+    assert_resume(run_tty(f"profiled {shlex.quote(write_id(uuid2))}"), f"profiled --resume {uuid2}")
+    assert_resume(run_tty(f"profiled-one {shlex.quote(write_id(uuid2))}"), f"profiled-one --resume {uuid2}")
+    assert_resume(run_tty(f"profiled-mode nix -- {shlex.quote(write_id(uuid2))}"), f"profiled-mode nix -- --resume {uuid2}")
+    assert_resume(
+        run_tty(f"profiled-two-mode nix -- {shlex.quote(write_id(uuid2))}"),
+        f"profiled-two-mode nix -- --resume {uuid2}",
+    )
+    assert_resume(
+        run_tty(f"profiled-external {shlex.quote(write_id(uuid2))}"),
+        f"profiled-external --resume {uuid2}",
+    )
+    assert_resume(
+        run_tty(f"profiled-mode unsandboxed -- {shlex.quote(write_id(uuid2))}", stdin_text="CONFIRM\n"),
+        f"profiled-mode unsandboxed -- --resume {uuid2}",
+    )
+
+    # Reject non-UUID session IDs, symlinks, untouched files, and non-TTY invocations.
+    out_invalid = run_tty(f"fake {shlex.quote(write_id('not-a-uuid; rm -rf /'))}")
+    assert "Resume with:" not in out_invalid, f"printed resume for invalid ID: {out_invalid!r}"
+
+    out_symlink = run_tty(
+        f"fake {shlex.quote('rm -f \"$AGENT_SANDBOX_SESSION_FILE\" && ln -s /etc/hostname \"$AGENT_SANDBOX_SESSION_FILE\"')}"
+    )
+    assert "Resume with:" not in out_symlink, f"printed resume for symlink: {out_symlink!r}"
+
+    out_empty = run_tty("fake true")
+    assert "Resume with:" not in out_empty, f"printed resume when file untouched: {out_empty!r}"
+
+    out_nontty = machine.succeed(
+        as_alice("cd ~/project && fake 'printf \"%s\" \"${AGENT_SANDBOX_SESSION_FILE:-unset}\"' </dev/null")
+    ).strip()
+    assert out_nontty == "unset", f"expected AGENT_SANDBOX_SESSION_FILE unset without TTY, got: {out_nontty!r}"
+
+    # Per-session files are cleaned up on exit.
+    leftover = machine.succeed(
+        as_alice("find ~/.local/share/agent-sandbox/home/.cache/agent-sandbox/sessions -mindepth 1 2>/dev/null || true")
+    ).strip()
+    assert leftover == "", f"session files left behind: {leftover!r}"
+
+    # status-line.sh records session_id / conversation_id into AGENT_SANDBOX_SESSION_FILE without overwriting with empty.
+    status_line_bin = machine.succeed(
+        """
+        cfg=$(grep -o '/nix/store/[^ ]*-claude\\.json' "$(command -v claude)")
+        run=$(grep -o '/nix/store/[^" ]*-claude-run/bin/claude-run' "$cfg")
+        claude_bin=$(grep -o '/nix/store/[^" ]*-claude/bin/claude' "$run")
+        settings=$(grep -o '/nix/store/[^" ]*-claude-settings\\.json' "$claude_bin")
+        grep -o '/nix/store/[^" ]*-agent-status-line/bin/agent-status-line' "$settings"
+        """
+    ).strip()
+    assert re.match(r"^/nix/store/.*-agent-status-line/bin/agent-status-line$", status_line_bin), status_line_bin
+
+    machine.succeed(
+        as_alice(
+            f"""
+            f=$(mktemp)
+            trap 'rm -f "$f"' EXIT
+            line1=$(printf '%s' '{{"session_id":"{uuid1}","model":{{"display_name":"Claude"}},"cwd":"/home/alice/project"}}' | AGENT_SANDBOX_SESSION_FILE="$f" AGENT_SANDBOX_MODE=sandbox {shlex.quote(status_line_bin)})
+            test "$(cat "$f")" = "{uuid1}"
+            echo "$line1" | grep -q "sandbox"
+
+            line2=$(printf '%s' '{{"conversation_id":"{uuid2}","model":{{"display_name":"Agy"}},"cwd":"/home/alice/project"}}' | AGENT_SANDBOX_SESSION_FILE="$f" AGENT_SANDBOX_MODE=nix {shlex.quote(status_line_bin)})
+            test "$(cat "$f")" = "{uuid2}"
+            echo "$line2" | grep -q "sandbox: nix"
+
+            printf '%s' '{{"model":{{"display_name":"Claude"}},"cwd":"/home/alice/project"}}' | AGENT_SANDBOX_SESSION_FILE="$f" AGENT_SANDBOX_MODE=sandbox {shlex.quote(status_line_bin)} >/dev/null
+            test "$(cat "$f")" = "{uuid2}"
+            """
+        )
+    )

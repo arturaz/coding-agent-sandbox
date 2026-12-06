@@ -436,7 +436,7 @@ object Main:
     val WithSettings(config, args) = Service.parseWithSettings(readConfig, commandFor, cliArgs).await
     args.action match
       case Action.Start(m, extraDirs, agentArgs) =>
-        val env =
+        val extraEnv =
           if !extraDirs.nonEmpty then Env.empty
           else
             val home = IO(os.home).liftToScript.await
@@ -453,6 +453,8 @@ object Main:
                 s
             val _ = modeConfig
             DirPolicy.extraDirsEnv(extraDirs, home, cwd).await
+        val resumeEnv = SessionResume.prefixEnv(SessionResume.modePrefix(config.name, m, extraDirs))
+        val env = Env(extraEnv.unwrap ++ resumeEnv.unwrap)
         val program = (m, config.unsandboxed) match
           case (ModeName.unsandboxed, Unsandboxed.On(p)) => p.pure[ScriptT]
           case _ => config.sandboxed(m).map(_.program)

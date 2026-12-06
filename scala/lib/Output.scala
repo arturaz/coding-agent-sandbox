@@ -53,6 +53,9 @@ object Output:
   /** Whether stderr goes to a terminal. */
   val errorToTerminal: Boolean = toTerminal.contains(Stream.Err)
 
+  /** Whether stdout goes to a terminal. */
+  val outToTerminal: Boolean = toTerminal.contains(Stream.Out)
+
   private val timeFormat = java.time.format.DateTimeFormatter.ofPattern("'['HH:mm:ss:SSS']'")
 
   /** Whether `NO_COLOR` is set (https://no-color.org): then no styles. */

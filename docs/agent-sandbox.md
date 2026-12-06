@@ -66,6 +66,11 @@ For a profiled agent, it also sets `AGENT_SANDBOX_PROFILE`. The status line show
 `sandbox` in green, other modes and `outside sandbox` in yellow, and `UNSANDBOXED` in
 red.
 
+In interactive sessions of Claude Code and `agy`, the status line also writes the
+session ID into `AGENT_SANDBOX_SESSION_FILE`. After the agent exits, the command reads
+and validates that ID and prints a copy-pasteable resume command for the active
+command, mode, profile, and extra directories (`SessionResume` in `agent-sandbox`).
+
 `claude`, `agent-shell <agent>` and their modes (except `unsandboxed`) run `agent-sandbox`
 (`scala/mains/AgentSandbox.scala`), which starts nono in bubblewrap, and
 the program in nono. Both files have a list of what the sandbox shows. `claude-mode`
