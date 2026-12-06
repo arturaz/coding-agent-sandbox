@@ -1,7 +1,8 @@
 // agent-approvals (nix/module/approvals.nix): prints the rules that the answers
-// "always" of the approval dialog saved (`approvals.saved`) as Nix, for the option
-// `programs.agent-sandbox.approvals.rules`. A rule that the Nix settings already have
-// is not in the output. A line that is not a rule is a comment in the output. It
+// "always" of the approval dialog saved (`approvals.saved` and `approvals.dirs.saved`)
+// as Nix, for `programs.agent-sandbox.approvals.rules` and
+// `programs.agent-sandbox.approvals.dirs.rules`. A rule that the Nix settings already
+// have is not in the output. A line that is not a rule is a comment in the output. It
 // changes no file: the user copies the output into the settings, and then removes the
 // lines from the saved files. Run it outside the sandbox. See docs/agent-sandbox.md.
 package agentsandbox.approvals
@@ -16,17 +17,30 @@ import agentsandbox.lib.given
 /** An agent and profile (`claude`, `claude-work`, `agent-shell`).
   *
   * @param rules
-  *   Its rules in the Nix settings.
+  *   Its network rules in the Nix settings.
   * @param saved
-  *   The file of its saved rules (`ApprovalRule.parse`).
+  *   The file of its saved network rules (`ApprovalRule.parse`).
+  * @param dirRules
+  *   Its directory rules in the Nix settings.
+  * @param dirSaved
+  *   The file of its saved directory rules (`DirRule.parseLine`).
   */
-final case class Instance(name: CommandName, rules: Vector[ApprovalRule], saved: os.Path) derives upickle.default.Reader
+final case class Instance(
+    name: CommandName,
+    rules: Vector[ApprovalRule],
+    saved: os.Path,
+    dirRules: Vector[DirRule],
+    dirSaved: os.Path
+) derives upickle.default.Reader
 
 /** The settings nix/module/approvals.nix writes. A path in them can start with `~`. */
 final case class Config(instances: Vector[Instance]) derives upickle.default.Reader
 
-/** The lines of a saved file, read. */
+/** The lines of a saved network rules file, read. */
 final case class Saved(instance: Instance, rules: Vector[ApprovalRule], wrong: Vector[Message])
+
+/** The lines of a saved directory rules file, read. */
+final case class SavedDirs(instance: Instance, rules: Vector[DirRule], wrong: Vector[Message])
 
 object Main:
   val name: CommandName = CommandName("agent-approvals")
@@ -34,11 +48,11 @@ object Main:
   val command = Service.configCommand(
     name,
     Help(
-      "Print the rules that the answers \"always\" of the approval dialog saved, as Nix for programs.agent-sandbox.approvals.rules. It changes no file."
+      "Print the rules that the approval dialogs saved, as Nix for programs.agent-sandbox.approvals. It changes no file."
     )
   )
 
-  /** The saved rules of `instance` that its Nix settings do not have. */
+  /** The saved network rules of `instance` that its Nix settings do not have. */
   def saved(instance: Instance, text: String): Saved =
     val inNix = instance.rules.map(_.line).toSet
     val lines = ApprovalRule.parseAll(text)
@@ -48,13 +62,23 @@ object Main:
       lines.collect { case Left(why) => why }
     )
 
+  /** The saved directory rules of `instance` that its Nix settings do not have. */
+  def savedDirs(instance: Instance, text: String): SavedDirs =
+    val inNix = instance.dirRules.map(_.key).toSet
+    val lines = DirRule.parseAll(text)
+    SavedDirs(
+      instance,
+      lines.collect { case Right(rule) if !inNix.contains(rule.key) => rule }.distinctBy(_.key),
+      lines.collect { case Left(why) => why }
+    )
+
   /** One rule as a Nix attribute set: `{ method = "GET"; path = "/v1"; }`. */
   def nixRule(rule: ApprovalRule): String =
     val fields = rule.method.map(m => show"method = ${NixText.string(m.unwrap)};").toVector ++
       Option.unless(rule.allPaths)(show"path = ${NixText.string(rule.paths.unwrap)};")
     if fields.isEmpty then "{ }" else fields.mkString("{ ", " ", " }")
 
-  /** The rules of one instance, by destination, in Nix, indented by `indent`. */
+  /** The network rules of one instance, by destination, in Nix, indented by `indent`. */
   def nixInstance(s: Saved, indent: String): Vector[String] =
     val wrong = s.wrong.map(why => show"$indent# Not a rule in ${s.instance.saved}: $why")
     val byDestination = s.rules.groupBy(_.to.unwrap).toVector.sortBy((to, _) => to)
@@ -71,20 +95,75 @@ object Main:
     }
     wrong ++ Option.when(body.nonEmpty)(Vector(show"$indent${s.instance.name.unwrap} = {") ++ body ++ Vector(show"$indent};")).toVector.flatten
 
-  /** The output: one Nix attribute for all instances with saved rules. */
-  def nix(all: Vector[Saved]): String =
+  /** Renders a list of paths for one directory rule group (`readOnly`, `readWrite`, `deny`). */
+  def nixDirBucket(rules: Vector[DirRule], indent: String, home: os.Path): Vector[String] =
+    val ro = rules.collect { case DirRule(DirRuleAction.Allow(DirAccess.ReadOnly), p, _) => p }.distinct
+    val rw = rules.collect { case DirRule(DirRuleAction.Allow(DirAccess.ReadWrite), p, _) => p }.distinct
+    val deny = rules.collect { case DirRule(DirRuleAction.Deny, p, _) => p }.distinct
+    val renderList = (attr: String, paths: Vector[os.Path]) =>
+      Option.when(paths.nonEmpty)(
+        show"$indent$attr = [ ${paths.sortBy(_.toString).map(p => NixText.string(DirPolicy.toHomePath(p, home))).mkString(" ")} ];"
+      ).toVector
+    renderList("readOnly", ro) ++ renderList("readWrite", rw) ++ renderList("deny", deny)
+
+  /** The directory rules of one instance in Nix, indented by `indent`. */
+  def nixDirInstance(s: SavedDirs, indent: String, home: os.Path): Vector[String] =
+    val wrong = s.wrong.map(why => show"$indent# Not a rule in ${s.instance.dirSaved}: $why")
+    val (allProj, perProj) = s.rules.partition(_.scope == DirScope.AllProjects)
+    val allBlock =
+      val lines = nixDirBucket(allProj, show"$indent    ", home)
+      if lines.isEmpty then Vector.empty
+      else Vector(show"$indent  allProjects = {") ++ lines ++ Vector(show"$indent  };")
+    val projects = perProj
+      .collect { case r @ DirRule(_, _, DirScope.Project(root)) => (root, r) }
+      .groupBy(_._1)
+      .toVector
+      .sortBy((root, _) => root.toString)
+      .flatMap { (root, pairs) =>
+        val lines = nixDirBucket(pairs.map(_._2), show"$indent      ", home)
+        if lines.isEmpty then Vector.empty
+        else Vector(show"$indent    ${NixText.string(DirPolicy.toHomePath(root, home))} = {") ++ lines ++ Vector(show"$indent    };")
+      }
+    val projectsBlock =
+      if projects.isEmpty then Vector.empty
+      else Vector(show"$indent  projects = {") ++ projects ++ Vector(show"$indent  };")
+    val body = allBlock ++ projectsBlock
+    wrong ++ Option.when(body.nonEmpty)(Vector(show"$indent${s.instance.name.unwrap} = {") ++ body ++ Vector(show"$indent};")).toVector.flatten
+
+  /** The output: Nix blocks for all instances with saved network or directory rules. */
+  def nix(all: Vector[Saved], allDirs: Vector[SavedDirs], home: os.Path): String =
     val parts = all.sortBy(_.instance.name.unwrap).flatMap(nixInstance(_, "  "))
     val files = all.filter(s => s.rules.nonEmpty).map(s => show"#   ${s.instance.saved}")
-    if parts.isEmpty then "# No saved rules that the Nix settings do not have.\n"
-    else
-      (Vector(
-        "# The saved rules of the approval dialog. Add them to your settings. After you apply",
-        "# the settings, remove these lines from the saved files:"
-      ) ++ files ++ Vector("programs.agent-sandbox.approvals.rules = {") ++ parts ++ Vector("};")).mkString("", "\n", "\n")
+    val netBlock =
+      if parts.isEmpty then Vector.empty
+      else
+        Vector(
+          "# The saved rules of the approval dialog. Add them to your settings. After you apply",
+          "# the settings, remove these lines from the saved files:"
+        ) ++ files ++ Vector("programs.agent-sandbox.approvals.rules = {") ++ parts ++ Vector("};")
+
+    val dirParts = allDirs.sortBy(_.instance.name.unwrap).flatMap(nixDirInstance(_, "  ", home))
+    val dirFiles = allDirs.filter(s => s.rules.nonEmpty).map(s => show"#   ${s.instance.dirSaved}")
+    val dirBlock =
+      if dirParts.isEmpty then Vector.empty
+      else
+        Vector(
+          "# The saved directory rules of the approval dialog. Add them to your settings.",
+          "# After you apply the settings, remove these lines from the saved files:"
+        ) ++ dirFiles ++ Vector("programs.agent-sandbox.approvals.dirs.rules = {") ++ dirParts ++ Vector("};")
+
+    val combined = (netBlock, dirBlock) match
+      case (Vector(), Vector()) => Vector("# No saved rules that the Nix settings do not have.")
+      case (n, Vector())        => n
+      case (Vector(), d)        => d
+      case (n, d)               => n ++ Vector("") ++ d
+    combined.mkString("", "\n", "\n")
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val config = Service.parseUserConfig[Config](command, cliArgs).await
+    val home = IO(os.home).liftToScript.await
     val all = config.instances.traverse(i => Files.readIfExists(i.saved).map(text => saved(i, text.getOrElse("")))).liftToScript.await
-    Output.plain.print(nix(all)).liftToScript.await
+    val allDirs = config.instances.traverse(i => Files.readIfExists(i.dirSaved).map(text => savedDirs(i, text.getOrElse("")))).liftToScript.await
+    Output.plain.print(nix(all, allDirs, home)).liftToScript.await
     ExitCode.Success
   }

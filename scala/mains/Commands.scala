@@ -14,6 +14,7 @@ object Main extends ScriptApp:
     Subcommand.machine(CommandName("agent-denials"), Help("show the network requests of the coding agents that nono's proxy refused"), agentsandbox.denials.Main.program, agentsandbox.denials.Main.command, agentsandbox.denials.Main.choices),
     Subcommand.machine(CommandName("agent-host-command"), Help("run a command of a coding agent outside its sandbox, if its rule allows it (nix/module/host-commands.nix)"), agentsandbox.host_command.Main.program, agentsandbox.host_command.Main.command),
     Subcommand.machine(CommandName("agent-approve"), Help("ask the user whether a coding agent can reach a domain that is not listed"), agentsandbox.approve.Main.program, agentsandbox.approve.Main.command),
+    Subcommand.machine(CommandName("agent-dir-approve"), Help("ask the user whether a coding agent can access a directory outside the project"), agentsandbox.dir_approve.Main.program, agentsandbox.dir_approve.Main.command),
     Subcommand.machine(CommandName("agent-approvals"), Help("print the saved rules of the approval dialog as Nix"), agentsandbox.approvals.Main.program, agentsandbox.approvals.Main.command),
     Subcommand.machine(CommandName("agent-open-url"), Help("open a login URL of a coding agent in the user's browser"), agentsandbox.open_url.Main.program, agentsandbox.open_url.Main.command),
     Subcommand.withSettings(CommandName("agent-mode"), Help("start a coding agent in one of its modes, and tell when to use each"), agentsandbox.mode.Main.program, agentsandbox.mode.Main.readConfig, agentsandbox.mode.Main.spec),

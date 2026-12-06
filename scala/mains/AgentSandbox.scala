@@ -527,6 +527,41 @@ final case class Install(sandbox: os.Path, installed: os.RelPath, versions: Bool
   */
 final case class SharedMcp(receiver: os.Path, bin: os.Path, socket: os.RelPath) derives upickle.default.Reader
 
+/** Asks the user about access to a directory outside the project (agent-dir-approve).
+  *
+  * @param receiver
+  *   agent-dir-approve, with the dialog.
+  * @param bin
+  *   A directory with `agent-request-dir`, first on PATH in the sandbox.
+  * @param socket
+  *   The socket's name in `$AGENT_SANDBOX_SOCKETS`.
+  * @param answerWait
+  *   How long socat waits for the answer.
+  */
+final case class DirApproval(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
+    derives upickle.default.Reader
+
+/** Extra directory rules and protected boundaries for `Access.Project` sessions.
+  *
+  * @param rules
+  *   Directory rules from Nix settings (`approvals.dirs.rules`).
+  * @param saved
+  *   The file with permanent directory rules from dialog answers.
+  * @param onceDir
+  *   The directory with per-project one-shot grants (`allow-once`).
+  * @param homeHidden
+  *   Hidden credential and history paths in the user's home.
+  * @param protectedDirs
+  *   Sandbox internal directories that must never be exposed.
+  */
+final case class DirAccessConfig(
+    rules: Vector[DirRule],
+    saved: os.Path,
+    onceDir: os.Path,
+    homeHidden: Vector[os.Path],
+    protectedDirs: Vector[os.Path]
+) derives upickle.default.Reader
+
 /** The settings nix/module/sandbox.nix writes. */
 final case class Config(
     /** The command of the sandbox (`claude`, `agent-shell`). nono's audit has it as the
@@ -561,6 +596,10 @@ final case class Config(
     clipboard: Option[Clipboard],
     /** None: a request to a domain that is not listed fails (403) without a question. */
     approval: Option[Approval],
+    /** None: directory access approvals are off or not available in this mode. */
+    dirApproval: Option[DirApproval],
+    /** None: extra directory access is not available in this mode (`home`, `update`, daemon). */
+    dirAccess: Option[DirAccessConfig],
     /** Some: this sandbox runs a shared MCP daemon and exposes its socket in the
       * directory from `AGENT_SANDBOX_DAEMON_SOCKET_DIR`.
       */
@@ -578,6 +617,10 @@ final case class Config(
   *
   * @param project
   *   The directory that the agent can write. None with `Access.Home`.
+  * @param extraDirs
+  *   Verified extra directories mounted outside the project.
+  * @param extraHidden
+  *   Hidden or denied paths inside `extraDirs` that stay hidden.
   * @param forwarded
   *   The ports of the host's loopback and the servers that the agent reaches, each on
   *   a port of its own loopback (`Forwarding`).
@@ -601,6 +644,8 @@ final case class Session(
     cwd: os.Path,
     home: os.Path,
     project: Option[os.Path],
+    extraDirs: Vector[VerifiedExtraDir],
+    extraHidden: Vector[os.Path],
     forwarded: Vector[Forward],
     socketDir: Option[os.Path],
     daemonSocketDir: Option[os.Path],
@@ -609,6 +654,13 @@ final case class Session(
     env: Env,
     profile: os.Path,
     program: Vector[CliWord]
+)
+
+/** Verified extra directories and hidden subpaths resolved for a session start. */
+final case class ResolvedExtraDirs(
+    dirs: Vector[VerifiedExtraDir],
+    hidden: Vector[os.Path],
+    onceFile: Option[os.Path]
 )
 
 object Main:
@@ -855,18 +907,26 @@ object Main:
     * thus the states with `MoveIn.Nothing` stay shared on macOS: the names of their
     * entries do not have the project.
     */
+  /** Quotes a path for a Seatbelt SBPL string literal (`\` and `"` escaped). */
+  def sbplQuote(path: os.Path): String =
+    "\"" + path.toString.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
   def ownProjectRules(home: os.Path, project: os.Path, states: Vector[ProjectState]): Option[Vector[SeatbeltRule]] =
-    // A string of SBPL (Scheme): `\` and `"` get a backslash.
-    def quoted(path: os.Path) = "\"" + path.toString.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
     pathName(project).map(own =>
       states.collect { case ProjectState(path, MoveIn.PathName) =>
         val dir = home / path
         SeatbeltRule(
-          "(deny file-read-data file-write* (require-all (subpath " + quoted(dir) + ") (require-not (literal " +
-            quoted(dir) + ")) (require-not (subpath " + quoted(dir / own) + "))))"
+          "(deny file-read-data file-write* (require-all (subpath " + sbplQuote(dir) + ") (require-not (literal " +
+            sbplQuote(dir) + ")) (require-not (subpath " + sbplQuote(dir / own) + "))))"
         )
       }
     )
+
+  /** macOS: Seatbelt rules that keep hidden or denied subpaths inside granted extra
+    * directories unreadable and unwritable.
+    */
+  def extraHiddenRules(paths: Vector[os.Path]): Vector[SeatbeltRule] =
+    paths.map(p => SeatbeltRule("(deny file-read* file-write* (subpath " + sbplQuote(p) + "))"))
 
   /** nono finds its state in `$XDG_STATE_HOME/nono`. */
   def nonoStateEnv(nono: Nono): Env = Env(Map("XDG_STATE_HOME" -> (nono.state / os.up).toString))
@@ -885,8 +945,14 @@ object Main:
     * and `options`, that run `next`.
     */
   def nono(s: Session, profile: os.Path, options: Vector[CliWord], next: Vector[CliWord]): Vector[CliWord] =
+    val extra = s.extraDirs.flatMap { d =>
+      val flag = d.access match
+        case DirAccess.ReadOnly  => "--read"
+        case DirAccess.ReadWrite => "--allow"
+      CliWord.of(flag, d.path.unwrap)
+    }
     CliWord.of(s.config.nono.program, "run", "--silent", "--name", s.config.name.unwrap, "--profile", profile) ++
-      options ++ s.project.toVector.flatMap(p => CliWord.of("--allow", p)) ++ CliWord.of("--") ++ next
+      options ++ s.project.toVector.flatMap(p => CliWord.of("--allow", p)) ++ extra ++ CliWord.of("--") ++ next
 
   /** bwrap's arguments that show each of `paths` that exists as empty (see
     * `Backend.Bubblewrap.hidden`).
@@ -1003,7 +1069,7 @@ object Main:
       )
     // The sockets of the session, each at its name in `socketDir`.
     val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket) ++
-      config.sharedMcp.map(_.socket)).flatMap(name =>
+      config.sharedMcp.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1018,15 +1084,29 @@ object Main:
       case Network.Open => nono(s, profile, CliWord.of("--sandbox-policy", "external"), program)
 
     // The user's files, and the agents' home.
-    // The directories of `projectFixedDirs` that the sandbox made.
-    val madeDirs = s.project.traverse(makeProjectDirs(_, b.projectFixedDirs)).await.toVector.flatten
-    // Hidden last, in each case: also over /nix.
+    // The directories of `projectFixedDirs` that the sandbox made (including extra RW dirs).
+    val rwExtraDirs = s.extraDirs.collect { case VerifiedExtraDir(p, DirAccess.ReadWrite) => p.unwrap }
+    val madeDirs = (s.project.toVector ++ rwExtraDirs).traverse(makeProjectDirs(_, b.projectFixedDirs)).await.flatten
+    val extraMounts: Vector[CliWord] = s.extraDirs
+      .flatTraverse { d =>
+        val dir = d.path.unwrap
+        val flag = d.access match
+          case DirAccess.ReadOnly  => "--ro-bind"
+          case DirAccess.ReadWrite => "--bind"
+        val protect = d.access match
+          case DirAccess.ReadOnly  => IO.pure(Vector.empty)
+          case DirAccess.ReadWrite => mounts(CliWord("--ro-bind"), (b.projectReadOnly ++ b.projectFixedDirs).map(dir / _))
+        IO.pure(CliWord.of(flag, dir, dir)) |+| protect
+      }
+      .await
+    // Hidden last, in each case: also over /nix and inside granted extra directories.
     val files = ((config.access, s.project) match
       case (Access.Project, Some(project)) =>
         // `fixedMounts` before `readOnly`: a directory mounted over a path of
         // `readOnly` (~/.claude over ~/.claude/ide) would hide it.
         IO.pure(CliWord.of("--bind", config.sandboxHome, s.home) ++ fixedMounts(config, s.home)) |+|
           projectStateMounts(config, b, project, s.home) |+|
+          IO.pure(extraMounts) |+|
           mounts(CliWord("--ro-bind"), config.readOnly) |+|
           IO.pure(CliWord.of("--bind", project, project)) |+|
           mounts(CliWord("--ro-bind"), (b.projectReadOnly ++ b.projectFixedDirs).map(project / _))
@@ -1040,7 +1120,7 @@ object Main:
           CliWord.of("--ro-bind", s.home, s.home, "--bind", config.sandboxHome, config.sandboxHome) ++
             fixedMounts(config, config.sandboxHome)
         )
-    ) |+| hide(b.hidden)
+    ) |+| hide(b.hidden ++ s.extraHidden)
 
     val runtimeDir = IO(sys.env.get("XDG_RUNTIME_DIR").filter(_.nonEmpty)).await
     val env = Env(s.env.unwrap + (socketsVar.unwrap -> b.socketDir.toString))
@@ -1391,6 +1471,59 @@ object Main:
         else warn(msg"No terminal to ask: ${config.name} starts. The next start on a terminal asks again.").await
   }
 
+  /** Resolves Nix, saved, one-shot, and CLI `--ro`/`--rw` directories for a session. */
+  def resolveExtraDirs(
+      config: Config,
+      home: os.Path,
+      project: Option[os.Path],
+      platform: HostPlatform
+  ): ScriptT[ResolvedExtraDirs] =
+    (config.access, project, config.dirAccess) match
+      case (Access.Project, Some(root), Some(da)) =>
+        async[ScriptT] {
+          val darwinTmpDir = IO(sys.env.get("TMPDIR").filter(_.startsWith("/")).map(os.Path(_))).liftToScript.await
+          val protection = DirProtection(home, da.homeHidden, da.protectedDirs, config.readOnly, platform, darwinTmpDir)
+          val allDirRules = DirPolicy.loadRules(da.rules, da.saved).liftToScript.await
+          val ruleGrants = DirPolicy.activeGrants(allDirRules, root)
+          val onceFile = da.onceDir / Files.projectId(root)
+          val onceGrants = DirPolicy.readOnce(onceFile).liftToScript.await
+
+          val verifiedSaved = (ruleGrants ++ onceGrants).flatTraverse { grant =>
+            DirPolicy.validate(grant.path, grant.access, project, protection).liftToScript.flatMap {
+              case Left(why) =>
+                warn(msg"Skipping extra directory ${grant.path}: $why").liftToScript.as(Vector.empty)
+
+              case Right(verified) => Vector(verified).pure[ScriptT]
+            }
+          }.await
+
+          val cliRaw = IO(sys.env.get(DirPolicy.extraDirsEnvVar.unwrap).filter(_.nonEmpty)).liftToScript.await
+          val cliGrants = cliRaw match
+            case None => Vector.empty
+
+            case Some(json) =>
+              scala.util
+                .Try(upickle.default.read[Vector[ExtraDir]](json))
+                .toEither
+                .leftMap(e => msg"Invalid ${DirPolicy.extraDirsEnvVar}: ${e.getMessage}.")
+                .orFail
+                .await
+
+          val verifiedCli = cliGrants.traverse(grant =>
+            DirPolicy.validate(grant.path, grant.access, project, protection).liftToScript.flatMap(_.orFail)
+          ).await
+
+          val normalized = DirPolicy.normalize(verifiedSaved ++ verifiedCli)
+          val hiddenProtected = DirPolicy.hiddenInside(normalized, protection).liftToScript.await
+          val hiddenDenied = DirPolicy.deniedInside(allDirRules, root, normalized).liftToScript.await
+          val hidden = (hiddenProtected ++ hiddenDenied).distinct
+          if normalized.nonEmpty then
+            progress(msg"Extra directories: ${normalized.map(d => show"${d.path} (${d.access.label})").mkString(", ")}.").await
+          ResolvedExtraDirs(normalized, hidden, Some(onceFile))
+        }
+
+      case _ => ResolvedExtraDirs(Vector.empty, Vector.empty, None).pure[ScriptT]
+
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[Config](file).await
@@ -1437,6 +1570,16 @@ object Main:
     val hostCommands = config.hostCommands
     val clipboard = config.clipboard
     val sharedMcp = config.sharedMcp
+    val dirApproval = config.dirApproval
+
+    val platform = config.backend match
+      case _: Backend.Bubblewrap => HostPlatform.Linux
+      case _: Backend.Seatbelt   => HostPlatform.Darwin
+
+    val resolvedDirs = resolveExtraDirs(config, home, project, platform).await
+    val extraDirs = resolvedDirs.dirs
+    val extraHidden = resolvedDirs.hidden
+    val onceFileToConsume = resolvedDirs.onceFile
     val daemonSocketDir = config.daemonSocket match
       case None => None
 
@@ -1507,11 +1650,13 @@ object Main:
       clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
     def sharedMcpOutside(next: Vector[CliWord]): Vector[CliWord] =
       sharedMcp.fold(next)(m => listen(socketDir.map(_ / m.socket), m.receiver, Seconds(10), next, includeStderr = false))
+    def dirApprovalOutside(next: Vector[CliWord]): Vector[CliWord] =
+      dirApproval.fold(next)(d => listen(socketDir.map(_ / d.socket), d.receiver, d.answerWait, next))
     def approvalOutside(next: Vector[CliWord]): Vector[CliWord] =
       config.approval.fold(next)(a => listen(approvalSocket, a.receiver, a.timeout, next))
     // macOS: the profile of a project keeps its session out of the other projects'
     // transcripts and memory. Each project then has a profile of its own.
-    val projectRules = (config.backend, project) match
+    val projectRules = ((config.backend, project) match
       case (b: Backend.Seatbelt, Some(root)) =>
         ownProjectRules(config.sandboxHome, root, b.projectState) match
           case Some(rules) => rules
@@ -1522,7 +1667,7 @@ object Main:
             ).liftToScript.await
             Vector.empty
 
-      case _ => Vector.empty
+      case _ => Vector.empty) ++ extraHiddenRules(extraHidden)
     val profileDir = project.filter(_ => projectRules.nonEmpty).fold(os.rel)(Files.projectId)
     val daemonEnv = Env(
       daemonPort.map(p => "AGENT_MCP_PORT" -> p.value.toString).toMap ++
@@ -1534,6 +1679,8 @@ object Main:
       cwd = cwd,
       home = home,
       project = project,
+      extraDirs = extraDirs,
+      extraHidden = extraHidden,
       forwarded = forwarded,
       socketDir = socketDir,
       daemonSocketDir = daemonSocketDir,
@@ -1547,7 +1694,7 @@ object Main:
         withCommands(
           config.forwarding.shell,
           opener,
-          Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin),
+          Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
           CliWord.of(config.program)
         ) ++ args.unwrap.map(CliWord(_))
     )
@@ -1556,12 +1703,21 @@ object Main:
 
       case b: Backend.Seatbelt => seatbelt(session, b).await
 
+    onceFileToConsume.traverse_(DirPolicy.consumeOnce).liftToScript.await
+    val hostDirApproveEnv = Env(
+      project.map(p => DirPolicy.projectEnvVar.unwrap -> p.toString).toMap ++
+        Option.when(config.network == Network.Open)(DirPolicy.openNetworkEnvVar.unwrap -> "1")
+    )
     progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
     // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
     Proc
       .exec(
-        CommandWords(openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(approvalOutside(sandbox))))).map(_.unwrap)),
-        Some(cwd)
+        CommandWords(
+          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(dirApprovalOutside(approvalOutside(sandbox))))))
+            .map(_.unwrap)
+        ),
+        Some(cwd),
+        env = hostDirApproveEnv
       )
       .await
   }

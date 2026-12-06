@@ -132,6 +132,9 @@ object Service:
 /** A path in the settings (an absolute one, as Nix writes them). */
 given upickle.default.Reader[os.Path] = upickle.default.reader[String].map(os.Path(_))
 
+/** Writes a path as a JSON string. */
+given upickle.default.Writer[os.Path] = upickle.default.writer[String].comap(_.toString)
+
 /** A command in the settings (a list of words), e.g. one the module runs. */
 given upickle.default.Reader[CommandWords] = upickle.default.reader[Vector[String]].map(CommandWords(_))
 

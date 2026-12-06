@@ -1,14 +1,11 @@
-# The approval of requests to domains that are not listed (`programs.agent-sandbox.approvals`).
-# In place of HTTP status 403, nono's proxy holds such a request and asks
-# agent-approve (scala/mains/AgentApprove.scala), outside the sandbox. It applies the
-# rules of the agent and profile: those of `rules`, and those in its file in `saved`.
-# Without a rule, it shows a dialog, with the method and URL of an HTTPS request:
-# deny, deny or allow for the session, or always deny or allow (a rule in `saved`).
-# "Always allow" asks for the paths that it covers (`pathEditor`). `agent-approvals`
-# (scala/mains/AgentApprovals.scala) prints the saved rules as Nix for `rules`.
-# sandbox.nix gives each sandbox with the listed network (not the home mode, not the
-# install sandbox) its approval (`Approval` in agent-sandbox). See
-# docs/agent-sandbox.md.
+# The approval of requests to domains that are not listed (`programs.agent-sandbox.approvals`)
+# and of requests to access directories outside the project (`approvals.dirs`).
+# For network requests, nono's proxy holds the request and asks agent-approve
+# (scala/mains/AgentApprove.scala), outside the sandbox. For directories,
+# `agent-request-dir` inside the sandbox asks agent-dir-approve
+# (scala/mains/AgentDirApprove.scala), and approved grants take effect on the next
+# session start. `agent-approvals` (scala/mains/AgentApprovals.scala) prints the saved
+# network and directory rules as Nix. See docs/agent-sandbox.md.
 {
   config,
   lib,
@@ -120,25 +117,199 @@ let
     ) cfg.rules
   );
 
+  # Path of an extra directory rule: `~/...` or `/...`.
+  dirPath = types.strMatching "(~/|/)[^\"$`\\\\]*";
+
+  dirRuleBucket = types.submodule {
+    options = {
+      readOnly = lib.mkOption {
+        type = types.listOf dirPath;
+        default = [ ];
+        description = "Directories allowed read-only.";
+      };
+
+      readWrite = lib.mkOption {
+        type = types.listOf dirPath;
+        default = [ ];
+        description = "Directories allowed read-write.";
+      };
+
+      deny = lib.mkOption {
+        type = types.listOf dirPath;
+        default = [ ];
+        description = "Directories denied without showing a dialog.";
+      };
+    };
+  };
+
+  dirInstanceRules = types.submodule {
+    options = {
+      allProjects = lib.mkOption {
+        type = dirRuleBucket;
+        default = { };
+        description = "Directory rules that apply to all projects.";
+      };
+
+      projects = lib.mkOption {
+        type = types.attrsOf dirRuleBucket;
+        default = { };
+        description = "Directory rules scoped to one project root path.";
+      };
+    };
+  };
+
+  # Directory rules of each instance as agent-dir-approve and agent-sandbox read them (`DirRule`).
+  dirRuleLists =
+    let
+      fromBucket =
+        project: b:
+        map (p: {
+          answer = "Allow";
+          access = "ReadOnly";
+          path = p;
+          inherit project;
+        }) b.readOnly
+        ++ map (p: {
+          answer = "Allow";
+          access = "ReadWrite";
+          path = p;
+          inherit project;
+        }) b.readWrite
+        ++ map (p: {
+          answer = "Deny";
+          access = null;
+          path = p;
+          inherit project;
+        }) b.deny;
+    in
+    lib.mapAttrs (
+      _: inst:
+      fromBucket null inst.allProjects
+      ++ lib.concatLists (lib.mapAttrsToList (proj: b: fromBucket proj b) inst.projects)
+    ) cfg.dirs.rules;
+
+  protectedDirPaths = [
+    top.stateDir
+    top.home
+    top.profilesDir
+    top.projectStore
+    top.unsandboxedPrefix
+  ]
+  ++ map (p: "~/${p}") top.homeHidden;
+
+  systemDirPrefixes = [
+    "/etc"
+    "/usr"
+    "/bin"
+    "/sbin"
+    "/lib"
+    "/lib64"
+    "/nix"
+    "/var"
+    "/boot"
+    "/dev"
+    "/proc"
+    "/sys"
+    "/run"
+    "/System"
+    "/Library"
+    "/Applications"
+    "/private/etc"
+    "/private/var"
+  ];
+
+  isBadDirPath =
+    p:
+    p == "/"
+    || p == "~"
+    || p == "~/"
+    || lib.hasSuffix "/" p
+    || lib.hasInfix "//" p
+    || lib.elem ".." (lib.splitString "/" p);
+
+  bucketErrors =
+    at: b:
+    let
+      badPath =
+        kind: p:
+        lib.optional (isBadDirPath p) "${at}.${kind}: ${p} must be an absolute or ~/ path without '/', '~', '..', '//', or a trailing '/'.";
+
+      hiddenCheck =
+        kind: p:
+        lib.optional (
+          !isBadDirPath p && lib.any (prot: lib.hasPrefix "${prot}/" "${p}/") protectedDirPaths
+        ) "${at}.${kind}: ${p} is inside a hidden or sandbox-internal directory.";
+
+      rwCheck =
+        p:
+        lib.optional (
+          !isBadDirPath p
+          && lib.any (prot: lib.hasPrefix "${p}/" "${prot}/") (protectedDirPaths ++ top.readOnly)
+        ) "${at}.readWrite: ${p} contains protected or default read-only paths."
+        ++ lib.optional (
+          !isBadDirPath p
+          && lib.any (
+            sys: lib.hasPrefix "${sys}/" "${p}/" || lib.hasPrefix "${p}/" "${sys}/"
+          ) systemDirPrefixes
+        ) "${at}.readWrite: ${p} overlaps a system directory.";
+    in
+    lib.concatMap (badPath "readOnly") b.readOnly
+    ++ lib.concatMap (badPath "readWrite") b.readWrite
+    ++ lib.concatMap (badPath "deny") b.deny
+    ++ lib.concatMap (hiddenCheck "readOnly") b.readOnly
+    ++ lib.concatMap (hiddenCheck "readWrite") b.readWrite
+    ++ lib.concatMap rwCheck b.readWrite;
+
+  dirErrors = lib.concatLists (
+    lib.mapAttrsToList (
+      instance: inst:
+      let
+        at = "programs.agent-sandbox.approvals.dirs.rules.${instance}";
+      in
+      lib.optional (
+        !lib.elem instance instances
+      ) "${at}: ${instance} is not an agent or profile (${lib.concatStringsSep ", " instances})."
+      ++ bucketErrors "${at}.allProjects" inst.allProjects
+      ++ lib.concatLists (
+        lib.mapAttrsToList (
+          proj: b:
+          lib.optional (isBadDirPath proj) "${at}.projects.\"${proj}\": invalid project path."
+          ++ bucketErrors "${at}.projects.\"${proj}\"" b
+        ) inst.projects
+      )
+    ) cfg.dirs.rules
+  );
+
   # The dialog of the system. Its arguments: the seconds that it waits, the title and
-  # the text. It prints a word of `Answer` in agent-approve.
-  dialog =
+  # the text.
+  mkDialog =
+    name: linuxScript: macosScript:
     if pkgs.stdenv.hostPlatform.isDarwin then
       pkgs.writeShellApplication {
-        name = "agent-approval-dialog";
+        inherit name;
         runtimeInputs = [ pkgs.coreutils ];
-        text = builtins.readFile ./outside/approval-dialog-macos.sh;
+        text = builtins.readFile macosScript;
       }
     else
       pkgs.writeShellApplication {
-        name = "agent-approval-dialog";
+        inherit name;
+
         runtimeInputs = [
           pkgs.libnotify
           pkgs.coreutils
           pkgs.gnused
         ];
-        text = builtins.readFile ./outside/approval-dialog-linux.sh;
+
+        text = builtins.readFile linuxScript;
       };
+
+  dialog =
+    mkDialog "agent-approval-dialog" ./outside/approval-dialog-linux.sh
+      ./outside/approval-dialog-macos.sh;
+
+  dirDialog =
+    mkDialog "agent-dir-approval-dialog" ./outside/dir-approval-dialog-linux.sh
+      ./outside/dir-approval-dialog-macos.sh;
 
   # Asks for the paths that "Always allow" covers. Its arguments: the seconds that it
   # waits, the title, the text and the path to start with. It prints the pattern.
@@ -246,7 +417,7 @@ in
       readOnly = true;
 
       default =
-        if cfg.enable then
+        if cfg.enable || cfg.dirs.enable then
           scriptsCommand {
             name = "agent-approvals";
 
@@ -254,12 +425,80 @@ in
               inherit name;
               rules = ruleLists.${name} or [ ];
               saved = "${cfg.saved}/${name}";
+              dirRules = dirRuleLists.${name} or [ ];
+              dirSaved = "${cfg.dirs.saved}/${name}";
             }) instances;
           }
         else
           null;
 
-      description = "`agent-approvals`, which prints the saved rules as Nix for `rules`.";
+      description = "`agent-approvals`, which prints the saved rules as Nix for `rules` and `dirs.rules`.";
+    };
+
+    dirs = {
+      enable = lib.mkOption {
+        type = types.bool;
+        default = cfg.enable;
+        defaultText = lib.literalExpression "config.programs.agent-sandbox.approvals.enable";
+
+        description = ''
+          Whether `agent-request-dir` inside the sandbox can ask you to grant
+          read-only or read-write access to directories outside the project. Approved
+          grants take effect on the next session start.
+        '';
+      };
+
+      rules = lib.mkOption {
+        type = types.attrsOf dirInstanceRules;
+        default = { };
+
+        description = ''
+          Directory access rules for each agent and profile (`claude`, `claude-work`,
+          `agent-shell`), scoped to `allProjects` or one project in `projects`.
+        '';
+      };
+
+      saved = lib.mkOption {
+        type = homePaths.type;
+        readOnly = true;
+        default = "${top.stateDir}/dir-rules";
+
+        description = ''
+          The directory with permanent directory rules saved by dialog answers, outside
+          the sandbox, one JSONL file per agent and profile.
+        '';
+      };
+
+      once = lib.mkOption {
+        type = homePaths.type;
+        readOnly = true;
+        default = "${top.stateDir}/dir-once";
+
+        description = ''
+          The directory with one-shot directory grants (`Allow next session`), one file
+          per agent, profile, and project, consumed on the next session start.
+        '';
+      };
+
+      ruleLists = lib.mkOption {
+        type = types.attrsOf (types.listOf types.attrs);
+        internal = true;
+        readOnly = true;
+        default = dirRuleLists;
+        description = "The directory rules of each agent and profile (`DirRule`).";
+      };
+
+      dialog = lib.mkOption {
+        type = types.package;
+        internal = true;
+        default = dirDialog;
+
+        description = ''
+          The program that asks the user about directory access (`dialog` in
+          agent-dir-approve): on Linux a notification with buttons (notify-send), on
+          macOS a dialog (osascript).
+        '';
+      };
     };
 
     pathEditor = lib.mkOption {
@@ -308,6 +547,6 @@ in
     assertions = map (message: {
       assertion = false;
       inherit message;
-    }) errors;
+    }) (errors ++ dirErrors);
   };
 }

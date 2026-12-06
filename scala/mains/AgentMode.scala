@@ -309,8 +309,8 @@ final case class Config(name: CommandName, modes: Vector[SandboxedMode], unsandb
 
 /** What agent-mode does. */
 enum Action:
-  /** Start the agent in `mode`, with `agentArgs`. */
-  case Start(mode: ModeName, agentArgs: CliArgs)
+  /** Start the agent in `mode`, with extra `--ro`/`--rw` directories and `agentArgs`. */
+  case Start(mode: ModeName, readOnly: Vector[DirInput], readWrite: Vector[DirInput], agentArgs: CliArgs)
 
   /** Show the exact access of `mode`. None: of all modes. */
   case Details(mode: Option[ModeName])
@@ -374,14 +374,18 @@ object Main:
           |
           |$modes
           |
-          |Give the agent's own arguments after `--`, for example `$agent-mode home -- --help`. `--details` shows the exact paths, domains and commands of each mode. See docs/agent-sandbox.md.""".stripMargin
+          |Give `--ro <dir>` or `--rw <dir>` before `--` to add read-only or read-write access to an extra directory for this session. Give the agent's own arguments after `--`, for example `$agent-mode home -- --help`. `--details` shows the exact paths, domains and commands of each mode. See docs/agent-sandbox.md.""".stripMargin
   )
 
   /** The command line, with the modes of the settings (None: without settings). */
   def commandFor(config: Option[Config]): Command[Args] =
     val mode = modeChoice(config)
+    val roOpts = Opts.options[String]("ro", "Give this session read-only access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
+    val rwOpts = Opts.options[String]("rw", "Give this session read-write access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
     val start = (
       Opts.argument[ModeName]()(using mode.argument),
+      roOpts,
+      rwOpts,
       Opts.arguments[String]("agent-arg").map(a => CliArgs(a.toList)).withDefault(CliArgs(Nil))
     ).mapN(Action.Start.apply)
     val details = (
@@ -442,11 +446,34 @@ object Main:
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val WithSettings(config, args) = Service.parseWithSettings(readConfig, commandFor, cliArgs).await
     args.action match
-      case Action.Start(m, agentArgs) =>
+      case Action.Start(m, ro, rw, agentArgs) =>
+        val hasExtra = ro.nonEmpty || rw.nonEmpty
+        val env =
+          if !hasExtra then Env.empty
+          else
+            val home = IO(os.home).liftToScript.await
+            val cwd = IO(os.pwd).liftToScript.await
+            val modeConfig = (m, config.unsandboxed) match
+              case (ModeName.unsandboxed, Unsandboxed.On(_)) =>
+                fail[SandboxedMode](msg"--ro and --rw cannot be used with unsandboxed mode.").await
+
+              case _ =>
+                val s = config.sandboxed(m).await
+                failUnless(s.capabilities.files != Files.Home)(
+                  msg"--ro and --rw cannot be used with mode $m because it reads your home."
+                ).await
+                s
+            val _ = modeConfig
+            val resolveAll = (inputs: Vector[DirInput], access: DirAccess) =>
+              inputs.traverse(raw => DirPolicy.resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, access)))
+            val roDirs = resolveAll(ro, DirAccess.ReadOnly).await
+            val rwDirs = resolveAll(rw, DirAccess.ReadWrite).await
+            val extra = roDirs ++ rwDirs
+            Env(Map(DirPolicy.extraDirsEnvVar.unwrap -> upickle.default.write(extra)))
         val program = (m, config.unsandboxed) match
           case (ModeName.unsandboxed, Unsandboxed.On(p)) => p.pure[ScriptT]
           case _ => config.sandboxed(m).map(_.program)
-        Proc.exec(CommandWords(Vector(program.await.toString) ++ agentArgs.unwrap)).await
+        Proc.exec(CommandWords(Vector(program.await.toString) ++ agentArgs.unwrap), env = env).await
 
       case Action.Details(only) =>
         val shown = details(config, only).await

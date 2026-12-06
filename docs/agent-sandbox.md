@@ -108,6 +108,10 @@ they are generic Linux programs.
 - **Some files of your home**, read-only: the programs of Home Manager
   (`~/.nix-profile`), and the settings of git, jj and nix. Not `~/.gitconfig`, which has
   the credential helpers.
+- **Approved extra directories**, read-only or read-write: directories outside the
+  project that you allow with `agent-request-dir`, with `--ro` / `--rw` on
+  `<agent>-mode`, or in `programs.agent-sandbox.approvals.dirs.rules` (see
+  [Approve a directory](#approve-a-directory)).
 - **`~/.claude/ide`**, read-only, for `/ide` in VS Code (see [/ide](#ide)).
 - **Some environment variables**: the list `keepEnv` in `nix/module/sandbox.nix`. The agent does
   not get D-Bus, the ssh agent, the keyring or the display. Thus it cannot start a
@@ -374,6 +378,49 @@ A domain in the rules stays not listed: the requests that its rules do not cover
 show the dialog. A domain in `programs.agent-sandbox.domains` is listed: the proxy
 lets through its requests without agent-approve, and a request that its rules do
 not allow fails without a dialog.
+
+### Approve a directory
+
+Kernel sandboxes cannot add host directories to a process that already runs.
+Instead, `agent-request-dir <ro|rw> <dir>` inside the sandbox asks
+`agent-dir-approve` outside the sandbox (`programs.agent-sandbox.approvals.dirs.enable`,
+on by default). After you approve the request, restart the session (for example,
+with `--resume`). You do not need to switch your Nix settings.
+
+The dialog shows the command, the access level (`read-only` or `READ-WRITE`), the
+resolved directory path, and the project path. It gives five answers:
+
+- **Deny** (the default): refuses this request only.
+- **Always deny**: refuses this directory in all sessions of this agent and profile.
+- **Allow next session**: allows the directory once on the next start in this
+  project. The sandbox consumes this grant when the next session starts.
+- **Allow for this project**: saves the grant for this agent, profile, and project.
+- **Always allow**: saves the grant for all projects of this agent and profile.
+
+The sandbox refuses sensitive paths without a dialog, and checks them again at
+start:
+
+- `/`, your home directory, and its parent directories (use `home` mode instead).
+- Sandbox internals (`stateDir`, `home`, `profilesDir`, `projectStore`,
+  `unsandboxedPrefix`).
+- Paths in `programs.agent-sandbox.homeHidden` (credentials and shell histories).
+  If you allow an ancestor directory read-only, paths in `homeHidden` stay hidden
+  inside it.
+- Paths already inside the project.
+- For `rw`: system directories (`/etc`, `/usr`, `/nix`, ...), and parent directories
+  of `homeHidden`, sandbox internals, or `readOnly`. Extra `rw` directories keep
+  `.git/config`, `.git/hooks`, and `.vscode/` read-only.
+- On macOS: `/private/tmp` and your `TMPDIR`.
+
+Unlike URL approvals, `agent-request-dir` also runs in `open-network` mode, with an
+extra warning in the dialog. It is off in `home` mode, the install sandbox, and
+shared MCP daemon sandboxes.
+
+To allow an extra directory for one session from your shell, pass `--ro <dir>` or
+`--rw <dir>` to `<agent>-mode` before `--` (for example,
+`claude-mode sandbox --ro ~/work/shared -- --resume`). To declare permanent rules,
+set `programs.agent-sandbox.approvals.dirs.rules`, or run `agent-approvals` outside
+the sandbox to print saved permanent directory rules as Nix.
 
 ### Scoped npm packages
 
@@ -1138,6 +1185,8 @@ Change the settings `programs.agent-sandbox.*`:
 - `enabledAgents` for the agents that get their commands (`claude`, `codex`,
   `agy`). It has no default, thus an agent that a later release adds stays off.
 - `profiles` for multiple login profiles of an agent (see [Profiles](#profiles)).
+- `approvals.dirs.rules` for extra directories outside the project (see
+  [Approve a directory](#approve-a-directory)).
 
 A definition of `readOnly` or `homeHidden` adds to the default list
 (`nix/module/sandbox-settings.nix`). `lib.mkForce` replaces it. For the paths

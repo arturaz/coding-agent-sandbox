@@ -139,6 +139,7 @@ let
     hostCommand = "host-command.sock";
     clipboard = "clipboard.sock";
     sharedMcp = "shared-mcp.sock";
+    dirApproval = "dir_approval.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -165,6 +166,29 @@ let
       fi
     '';
   };
+
+  # Runs in the sandbox to request read-only or read-write access to an extra
+  # directory outside the project (agent-dir-approve).
+  requestDirClient = pkgs.writeShellApplication {
+    name = "agent-request-dir";
+
+    runtimeInputs = [
+      pkgs.socat
+      pkgs.coreutils
+    ];
+
+    runtimeEnv = {
+      DIR_APPROVAL_SOCKET = sockets.dirApproval;
+      DIR_APPROVAL_WAIT = toString approvalWait;
+    };
+
+    text = builtins.readFile ./inside/request-dir.sh;
+  };
+
+  requestDirBin = pkgs.runCommand "agent-request-dir-bin" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${lib.getExe requestDirClient} "$out/bin/agent-request-dir"
+  '';
 
   # A small Java agent that installs a default Authenticator for nono's proxy
   # (inside/ProxyAuthAgent.java). Compiled to Java 8 bytecode so any JDK loads it.
@@ -426,6 +450,15 @@ let
       ownEntryOnly = lib.optionalString (
         isDarwin && pathNameDirs != [ ]
       ) ", and in ${lib.concatStringsSep ", " pathNameDirs} only the project's entry";
+      agentName = args.agentName or args.name;
+      dirRules = cfg.approvals.dirs.ruleLists.${agentName} or [ ];
+      formatDirRule = r: if r.project == null then r.path else "${r.path} (in ${r.project})";
+      nixDirRw = map formatDirRule (
+        lib.filter (r: r.answer == "Allow" && r.access == "ReadWrite") dirRules
+      );
+      nixDirRo = map formatDirRule (
+        lib.filter (r: r.answer == "Allow" && r.access == "ReadOnly") dirRules
+      );
     in
     {
       readWrite =
@@ -444,6 +477,7 @@ let
             ++
               lib.optional (!isDarwin && args.projectState or { } != { })
                 "${projectStore}/<the project> (in the agents' home: ${lib.concatStringsSep ", " (lib.attrNames args.projectState)})"
+            ++ nixDirRw
         )
         ++ [
           (if isDarwin then "${sandboxSettings.darwinTmp sandboxHome} (its TMPDIR)" else "/tmp (its own)")
@@ -457,7 +491,7 @@ let
             sandboxSettings.systemPaths
         )
         # In the home mode, `readOnly` is in the home.
-        ++ (if homeMode then [ "~/ (your home)" ] else p.readOnly);
+        ++ (if homeMode then [ "~/ (your home)" ] else p.readOnly ++ nixDirRo);
 
       inherit (p) hidden;
 
@@ -479,6 +513,9 @@ let
         ++ lib.optional (
           cfg.approvals.enable && !homeMode && !openNetwork
         ) "a domain that is not listed, after you allow it in a dialog (programs.agent-sandbox.approvals)"
+        ++
+          lib.optional (cfg.approvals.dirs.enable && !homeMode)
+            "a directory outside the project on the next start, after you allow it in a dialog (agent-request-dir)"
         ++ lib.optional cfg.clipboardImages "the images of your clipboard, at any time (programs.agent-sandbox.clipboardImages)"
         ++ map (page: "your browser, for the login page ${page}") loginPages
         ++ map (port: "the port of the host in ${port}, if it is set") forwardPorts
@@ -527,6 +564,14 @@ let
       p = parts args;
       inherit (p) hostCommands;
       isMcpDaemon = mcpDaemonSocket != null;
+      protectedDirs = lib.unique [
+        cfg.stateDir
+        cfg.home
+        cfg.profilesDir
+        cfg.projectStore
+        cfg.unsandboxedPrefix
+        sandboxHome
+      ];
 
       # The directories of the agents' home of which each project has its own
       # (`ProjectState` in agent-sandbox).
@@ -735,6 +780,47 @@ let
 
               socket = "approve.sock";
               timeout = approvalWait;
+            };
+
+        dirAccess =
+          if homeMode || updateMode || isMcpDaemon then
+            null
+          else
+            {
+              rules = cfg.approvals.dirs.ruleLists.${agentName} or [ ];
+              saved = "${cfg.approvals.dirs.saved}/${agentName}";
+              onceDir = "${cfg.approvals.dirs.once}/${agentName}";
+              homeHidden = map (h: "~/${h}") cfg.homeHidden;
+              inherit protectedDirs;
+            };
+
+        dirApproval =
+          if !cfg.approvals.dirs.enable || homeMode || updateMode || isMcpDaemon then
+            null
+          else
+            {
+              receiver = lib.getExe (scriptsCommand {
+                name = "${name}-dir-approve";
+                subcommand = "agent-dir-approve";
+
+                settings = {
+                  inherit name;
+                  instance = agentName;
+                  dialog = lib.getExe cfg.approvals.dirs.dialog;
+                  inherit (cfg.approvals) timeout;
+                  rules = cfg.approvals.dirs.ruleLists.${agentName} or [ ];
+                  saved = "${cfg.approvals.dirs.saved}/${agentName}";
+                  onceDir = "${cfg.approvals.dirs.once}/${agentName}";
+                  homeHidden = map (h: "~/${h}") cfg.homeHidden;
+                  inherit protectedDirs;
+                  readOnlyDirs = p.readOnly;
+                  platform = if isDarwin then "Darwin" else "Linux";
+                };
+              });
+
+              bin = "${requestDirBin}/bin";
+              socket = sockets.dirApproval;
+              answerWait = approvalWait;
             };
 
         hostCommands =

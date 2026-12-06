@@ -8,8 +8,19 @@ package agentsandbox.lib
 object Destination extends TextNewtype
 type Destination = Destination.Type
 
+/** A title of the approval dialog. */
+object DialogTitle extends TextNewtype
+type DialogTitle = DialogTitle.Type
+
+/** The text of the approval dialog, under its title. */
+object DialogBody extends TextNewtype
+type DialogBody = DialogBody.Type
+
+/** What the approval dialog shows. */
+final case class DialogText(title: DialogTitle, body: DialogBody)
+
 /** What a rule does with the requests that it covers. */
-enum RuleAnswer derives upickle.default.Reader:
+enum RuleAnswer derives upickle.default.ReadWriter:
   case Allow
 
   case Deny

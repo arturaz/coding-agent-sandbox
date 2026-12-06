@@ -16,6 +16,7 @@ def shell(script: str, mode: str | None = None, cwd: str = "~/project") -> str:
 
 # A key in alice's home, and a project.
 machine.succeed(as_alice("mkdir -p ~/.ssh ~/project && echo secret > ~/.ssh/id_test"))
+machine.succeed(as_alice("mkdir -p /tmp/nix-dir-ro /tmp/nix-dir-denied && echo nix-ro > /tmp/nix-dir-ro/data && echo nix-secret > /tmp/nix-dir-denied/secret"))
 machine.succeed(as_alice("cd ~/project && git init -q && echo first > file"))
 
 with subtest("the project is read-write, its .git/hooks read-only"):
@@ -351,6 +352,127 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     assert "403" in out, f"the home mode did not get 403: {out}"
     machine.fail("test -e /tmp/approval-asked")
 
+with subtest("directory access approvals, rules, one-shot grants, and CLI flags"):
+    machine.succeed(
+        as_alice(
+            "mkdir -p ~/once-dir ~/project-ro ~/project-rw ~/always-dir ~/never-dir ~/deny-dir "
+            "~/cli-ro ~/cli-rw ~/.config/gh ~/.config/visible && "
+            "echo once-data > ~/once-dir/data && "
+            "echo proj-ro-data > ~/project-ro/data && "
+            "echo proj-rw-data > ~/project-rw/data && "
+            "cd ~/project-rw && git init -q && "
+            "echo always-data > ~/always-dir/data && "
+            "echo never-data > ~/never-dir/data && "
+            "echo deny-data > ~/deny-dir/data && "
+            "echo cli-ro-data > ~/cli-ro/data && "
+            "echo cli-rw-data > ~/cli-rw/data && "
+            "echo gh-secret > ~/.config/gh/secret && "
+            "echo cfg-visible > ~/.config/visible/data && "
+            "ln -sfn ~/.ssh ~/project/escape-link"
+        )
+    )
+
+    # Nix-configured read-only directory works at once; denied directory fails without a dialog.
+    machine.succeed(shell("grep -q nix-ro /tmp/nix-dir-ro/data"))
+    machine.fail(shell("touch /tmp/nix-dir-ro/new"))
+    machine.fail(shell("agent-request-dir ro /tmp/nix-dir-denied"))
+    machine.fail("test -e /tmp/dir-approval-asked")
+
+    # Forbidden paths and symlink escapes are refused without showing the dialog.
+    for forbidden in [
+        "agent-request-dir ro /",
+        "agent-request-dir ro ~",
+        "agent-request-dir ro ~/.ssh",
+        "agent-request-dir ro ~/.local/state/agent-sandbox",
+        "agent-request-dir ro ~/project",
+        "agent-request-dir ro ~/project/escape-link",
+        "agent-request-dir rw ~/.config",
+        "agent-request-dir rw /etc",
+    ]:
+        machine.fail(shell(forbidden))
+    machine.fail("test -e /tmp/dir-approval-asked")
+
+    # Deny once and Always deny.
+    machine.fail(shell("agent-request-dir ro ~/deny-dir"))
+    machine.fail(shell("agent-request-dir ro ~/never-dir"))
+    machine.fail(shell("agent-request-dir ro ~/never-dir"))
+    machine.succeed("test $(grep -c never-dir /tmp/dir-approval-asked) = 1")
+
+    # Allow once: next session reads it (and cannot write); the session after does not see it.
+    machine.succeed(shell("agent-request-dir ro ~/once-dir"))
+    machine.succeed(shell("grep -q once-data /home/alice/once-dir/data && ! touch /home/alice/once-dir/new"))
+    machine.fail(shell("test -e /home/alice/once-dir/data"))
+
+    # Allow for this project (ro and rw), plus .git/hooks and .vscode protection on rw.
+    machine.succeed(shell("agent-request-dir ro ~/project-ro"))
+    machine.succeed(shell("agent-request-dir rw ~/project-rw"))
+    machine.succeed(shell("grep -q proj-ro-data /home/alice/project-ro/data"))
+    machine.fail(shell("touch /home/alice/project-ro/new"))
+    machine.succeed(shell("echo written > /home/alice/project-rw/created"))
+    machine.succeed("grep -q written /home/alice/project-rw/created")
+    machine.fail(shell("touch /home/alice/project-rw/.git/hooks/pre-commit"))
+    machine.fail(shell("mkdir -p /home/alice/project-rw/.vscode && touch /home/alice/project-rw/.vscode/tasks.json"))
+    machine.wait_until_succeeds("test ! -e /home/alice/project-rw/.vscode", timeout=10)
+    # A different project does not see project-scoped grants.
+    machine.fail(shell("test -e /home/alice/project-ro/data", cwd="~/other"))
+    machine.fail(shell("test -e /home/alice/project-rw/data", cwd="~/other"))
+
+    # Ancestor directory granted read-only keeps homeHidden subpaths hidden.
+    machine.succeed(shell("agent-request-dir ro ~/.config"))
+    machine.succeed(shell("grep -q cfg-visible /home/alice/.config/visible/data"))
+    machine.fail(shell("grep -q gh-secret /home/alice/.config/gh/secret"))
+
+    # Always allow works across projects.
+    machine.succeed(shell("agent-request-dir ro ~/always-dir"))
+    machine.succeed(shell("grep -q always-data /home/alice/always-dir/data"))
+    machine.succeed(shell("grep -q always-data /home/alice/always-dir/data", cwd="~/other"))
+
+    # Open-network mode also allows agent-request-dir.
+    machine.fail(shell("agent-request-dir ro ~/deny-dir", mode="open-network"))
+    machine.succeed("test $(grep -c deny-dir /tmp/dir-approval-asked) = 2")
+
+    # Home mode disables agent-request-dir.
+    machine.fail(shell("agent-request-dir ro ~/always-dir", mode="home", cwd="~"))
+
+    # One-off CLI --ro and --rw flags work for one session without saving state.
+    machine.succeed(
+        as_alice(
+            "cd ~/project && agent-shell-mode sandbox --ro ~/cli-ro --rw ~/cli-rw -- -c "
+            "'grep -q cli-ro-data ~/cli-ro/data && ! touch ~/cli-ro/no && echo ok > ~/cli-rw/ok'"
+        )
+    )
+    machine.succeed("grep -q ok /home/alice/cli-rw/ok")
+    machine.fail(shell("test -e /home/alice/cli-ro/data"))
+    machine.fail(as_alice("cd ~/project && agent-shell-mode sandbox --ro ~/.ssh -- -c true"))
+    machine.fail(as_alice("cd ~/project && agent-shell-mode home --ro ~/cli-ro -- -c true"))
+
+    # agent-approvals prints saved directory rules as valid Nix without duplicating Nix rules.
+    out = machine.succeed(as_alice("agent-approvals"))
+    for line in [
+        "programs.agent-sandbox.approvals.dirs.rules = {",
+        "allProjects = {",
+        "~/always-dir",
+        "~/never-dir",
+        "projects = {",
+        "~/project",
+        "~/project-ro",
+        "~/project-rw",
+    ]:
+        assert line in out, f"agent-approvals did not print {line!r}: {out}"
+    assert "/tmp/nix-dir-ro" not in out and "/tmp/nix-dir-denied" not in out, (
+        f"agent-approvals printed a rule of the Nix settings: {out}"
+    )
+    machine.succeed(f"cat > /tmp/dir-rules.nix <<'EOF'\n{{\n{out}}}\nEOF\nnix-instantiate --parse /tmp/dir-rules.nix")
+
+    # Clean up test directory rules so later subtests are unaffected.
+    machine.succeed(
+        as_alice(
+            "rm -rf ~/.local/state/agent-sandbox/dir-rules ~/.local/state/agent-sandbox/dir-once "
+            "~/project/escape-link && rm -f /tmp/dir-approval-asked"
+        )
+    )
+    machine.succeed("rm -f /tmp/dir-rules.nix")
+
 with subtest("each profile has its own sandbox home, unsandboxed config dir and hidden credentials"):
     def run_profiled(cmd, code):
         return as_alice(f"cd ~/project && {cmd} {shlex.quote(code)}")
@@ -440,7 +562,10 @@ def send(msg):
     p.stdin.write(json.dumps(msg) + "\\n")
     p.stdin.flush()
 send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}})
-init = json.loads(p.stdout.readline())
+line = p.stdout.readline()
+if not line:
+    raise RuntimeError(f"agent-mcp closed stdout; stderr={p.stderr.read()!r}")
+init = json.loads(line)
 assert "result" in init, init
 send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 send({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})

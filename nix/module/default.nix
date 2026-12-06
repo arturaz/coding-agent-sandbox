@@ -43,10 +43,13 @@
 # - inside/seccomp.py: Linux: no user namespaces, no input into the terminal.
 # - inside/status-line.sh: the status line of Claude Code and agy, with the sandbox
 #   mode and the profile.
+# - inside/request-dir.sh: `agent-request-dir`, which asks for directory access.
 # - outside/clipboard-images-linux.sh, outside/clipboard-images-macos.sh: they give
 #   the agent's clipboard commands only the images of the clipboard.
 # - outside/approval-dialog-linux.sh, outside/approval-dialog-macos.sh: the dialog of
 #   approvals.nix.
+# - outside/dir-approval-dialog-linux.sh, outside/dir-approval-dialog-macos.sh: the
+#   directory access dialog of approvals.nix.
 # - outside/approval-paths-linux.sh, outside/approval-paths-macos.sh: the window of
 #   approvals.nix for the paths that "Always allow" covers.
 {

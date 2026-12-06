@@ -91,17 +91,6 @@ enum Asked:
 
     case Request(to, method, _) => Noun(show"all $method requests to $to")
 
-/** A title of the dialog. */
-object DialogTitle extends TextNewtype
-type DialogTitle = DialogTitle.Type
-
-/** The text of the dialog, under its title. */
-object DialogBody extends TextNewtype
-type DialogBody = DialogBody.Type
-
-/** What the dialog shows. */
-final case class DialogText(title: DialogTitle, body: DialogBody)
-
 /** The answer of the user, with the word that the dialog prints. */
 enum Answer(val word: String):
   /** Only this request. */

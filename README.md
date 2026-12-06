@@ -60,6 +60,13 @@ session, or always deny or allow it. The answers "always" are rules of the agent
 profile, which you can move into the Nix settings (`agent-approvals`,
 `programs.agent-sandbox.approvals.rules`).
 
+When an agent needs a directory outside the project, it runs
+`agent-request-dir <ro|rw> <dir>`. A dialog asks you to deny or allow it (once on
+the next start, for this project, or for all projects). Restart the session to
+mount the approved directory, or pass `--ro <dir>` / `--rw <dir>` to
+`<agent>-mode`. `agent-approvals` also prints saved permanent directory rules as Nix
+(`programs.agent-sandbox.approvals.dirs.rules`).
+
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent
 gets only the images of the clipboard, never its text. It is off by default: the agent

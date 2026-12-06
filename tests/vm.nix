@@ -76,6 +76,27 @@ let
             esac
           '';
         };
+
+        programs.agent-sandbox.approvals.dirs.rules.agent-shell = {
+          allProjects = {
+            readOnly = [ "/tmp/nix-dir-ro" ];
+            deny = [ "/tmp/nix-dir-denied" ];
+          };
+        };
+
+        programs.agent-sandbox.approvals.dirs.dialog = pkgs.writeShellApplication {
+          name = "test-dir-approval-dialog";
+          text = ''
+            echo "$2" >> /tmp/dir-approval-asked
+            case "$2" in
+              *once-dir*) echo allow-once ;;
+              *project-ro* | *project-rw* | */.config) echo allow-project ;;
+              *always-dir*) echo allow-always ;;
+              *never-dir*) echo deny-always ;;
+              *) echo deny ;;
+            esac
+          '';
+        };
       }
 
       # A mode with ssh to the machine itself (vm.py makes the key).

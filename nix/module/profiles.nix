@@ -30,6 +30,7 @@ let
     "vscode"
     "open-url"
     "approve"
+    "dir-approve"
     "host-command"
   ];
 

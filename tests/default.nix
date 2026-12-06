@@ -81,6 +81,36 @@ let
       ];
     };
 
+    "a directory approval rule for an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.not-an-agent.allProjects.readOnly = [ "~/work" ];
+    };
+
+    "a directory approval rule with /" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readOnly = [ "/" ];
+    };
+
+    "a directory approval rule with ~" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readOnly = [ "~" ];
+    };
+
+    "a directory approval rule with .." = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readOnly = [ "~/../etc" ];
+    };
+
+    "a directory approval rule inside homeHidden" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readOnly = [ "~/.ssh" ];
+    };
+
+    "a directory approval rule inside stateDir" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readOnly = [
+        "~/.local/state/agent-sandbox"
+      ];
+    };
+
+    "a read-write directory approval rule over a system directory" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readWrite = [ "/etc" ];
+    };
+
     "a TCP server without a valid port" = withAllAgents {
       programs.agent-sandbox.tcp."db:99999" = { };
     };
