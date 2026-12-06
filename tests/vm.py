@@ -1,4 +1,4 @@
-# The checks of vm.nix: alice runs `agent-shell` in her project, and in the home mode.
+# The checks of vm.nix: alice runs `agent-shell <agent>` in her project, and in the home mode.
 import shlex
 
 machine.wait_for_unit("multi-user.target")
@@ -8,10 +8,10 @@ def as_alice(command: str) -> str:
     return f"su - alice -c {shlex.quote(command)}"
 
 
-def shell(script: str, mode: str | None = None, cwd: str = "~/project") -> str:
-    """`script` in `agent-shell` (or in `agent-shell-mode <mode>`), started in `cwd`."""
-    start = "agent-shell" if mode is None else f"agent-shell-mode {mode} --"
-    return as_alice(f"cd {cwd} && {start} -c {shlex.quote(script)}")
+def shell(script: str, mode: str | None = None, cwd: str = "~/project", agent: str = "claude") -> str:
+    """`script` in `agent-shell <agent>` (with `--mode <mode>`), started in `cwd`."""
+    mode_arg = "" if mode is None else f"--mode {mode} "
+    return as_alice(f"cd {cwd} && agent-shell {agent} {mode_arg}-- -c {shlex.quote(script)}")
 
 
 # A key in alice's home, and a project.
@@ -34,7 +34,9 @@ with subtest("the agent cannot change its settings and instructions"):
     home = "/home/alice/.local/share/agent-sandbox/home"
     # The sandbox made them. The agent reads them.
     machine.succeed(f"grep -qx '{{}}' {home}/.claude/settings.json")
-    machine.succeed(shell("cat ~/.claude/settings.json ~/.codex/AGENTS.md ~/.gemini/GEMINI.md"))
+    machine.succeed(shell("cat ~/.claude/settings.json ~/.claude/CLAUDE.md", agent="claude"))
+    machine.succeed(shell("cat ~/.codex/AGENTS.md", agent="codex"))
+    machine.succeed(shell("cat ~/.gemini/GEMINI.md", agent="agy"))
     machine.fail(shell("echo '{\"hooks\": {}}' > ~/.claude/settings.json"))
     machine.fail(shell("rm ~/.claude/CLAUDE.md"))
     # Not a new directory in the place of ~/.claude.
@@ -46,9 +48,9 @@ with subtest("the agent cannot change its settings and instructions"):
     machine.succeed(f"grep -qx '{{}}' {home}/.claude/settings.json")
     # A link would let the agent change the file through its other name.
     machine.succeed(as_alice(f"ln {home}/.codex/AGENTS.md {home}/agents-link"))
-    machine.fail(shell("true"))
+    machine.fail(shell("true", agent="codex"))
     machine.succeed(as_alice(f"rm {home}/agents-link"))
-    machine.succeed(shell("true"))
+    machine.succeed(shell("true", agent="codex"))
 
 with subtest("the agent cannot change or make .vscode, and an empty one goes away"):
     project = "/home/alice/project"
@@ -242,12 +244,12 @@ with subtest("only a mode with nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket"))
     status, out = machine.execute(shell("nix store ping --store daemon 2>&1"))
-    assert status == 126 and "agent-shell-mode nix" in out, f"no nix mode hint: {status} {out}"
+    assert status == 126 and "claude-mode nix" in out, f"no nix mode hint: {status} {out}"
     # The real nix binary still cannot reach the daemon when called directly.
     machine.fail(shell("$(type -aP nix | tail -n 1) store ping --store daemon"))
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket", mode="home", cwd="~"))
     status, out = machine.execute(shell("nix-build --version 2>&1", mode="home", cwd="~"))
-    assert status == 126 and "agent-shell-mode nix" in out, f"no nix mode hint in home mode: {status} {out}"
+    assert status == 126 and "claude-mode nix" in out, f"no nix mode hint in home mode: {status} {out}"
     machine.succeed(shell("nix store ping --store daemon", mode="nix"))
 
 with subtest("the home mode reads the home, but not the keys, and changes nothing"):
@@ -278,8 +280,10 @@ with subtest("a mode with ssh runs a command on its host, but ssh gets no option
     machine.fail(shell("cat /home/alice/.ssh/agent-remote", mode="remote"))
     machine.fail(shell("ssh self true"))
     machine.fail(shell("ssh self true", mode="system"))
-    out = machine.succeed(as_alice("agent-shell-mode --help"))
+    out = machine.succeed(as_alice("claude-mode --help"))
     assert "remote" in out and "a test of ssh." in out, f"the mode is not in the help: {out}"
+    shell_help = machine.succeed(as_alice("agent-shell --help"))
+    assert "claude" in shell_help and "--mode" in shell_help, f"no agent views in agent-shell help: {shell_help}"
 
 with subtest("a domain that is not listed asks the dialog, but not in the home mode"):
     def curl_status(url: str, *args: str) -> str:
@@ -290,18 +294,18 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     # decrypts HTTPS to a domain that is not listed, and asks about each method.
     out = machine.succeed(shell(curl_status("https://example.com/some/path") + "true"))
     assert "403" in out, f"curl did not get 403 after the dialog denied: {out}"
-    machine.succeed("grep -qx 'agent-shell: GET example.com' /tmp/approval-asked")
+    machine.succeed("grep -qx 'agent-shell-claude: GET example.com' /tmp/approval-asked")
     # The dialog allows it for the session: the next GET does not ask, a POST asks. The
     # machine has no DNS, thus the requests still fail, but not with 403.
     script = curl_status("https://allowed.test/a") + curl_status("https://allowed.test/b") + curl_status("https://allowed.test/a", "-X POST")
     out = machine.succeed(shell(script + "true"))
     assert "403" not in out, f"curl got 403 after the dialog allowed: {out}"
     machine.succeed("test $(grep -c 'GET allowed.test' /tmp/approval-asked) = 1")
-    machine.succeed("grep -qx 'agent-shell: POST allowed.test' /tmp/approval-asked")
+    machine.succeed("grep -qx 'agent-shell-claude: POST allowed.test' /tmp/approval-asked")
     # Another port: nono does not decrypt it, and asks about the domain and the port.
     out = machine.succeed(shell(curl_status("https://example.com:8443") + "true"))
     assert "403" in out, f"curl did not get 403 on another port: {out}"
-    machine.succeed("grep -qx 'agent-shell connects to example.com:8443' /tmp/approval-asked")
+    machine.succeed("grep -qx 'agent-shell-claude connects to example.com:8443' /tmp/approval-asked")
     # An answer "always" goes into the file, and the next sessions do not ask again.
     # "Always allow" covers the paths of the pattern that the path editor gives
     # (/a/**): /a/y does not ask, /b asks again.
@@ -315,7 +319,7 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     out = machine.succeed(shell(curl_status("https://always.test/b?q=1") + "true"))
     assert "403" not in out, f"curl got 403 after the dialog always allowed /b: {out}"
     machine.succeed("test $(grep -c always.test /tmp/approval-asked) = 2")
-    saved = "/home/alice/.local/state/agent-sandbox/approval-rules/agent-shell"
+    saved = "/home/alice/.local/state/agent-sandbox/approval-rules/claude"
     remembered = machine.succeed(f"cat {saved}")
     expected = "allow always.test:443 GET /a/**\ndeny never.test:443 GET\nallow always.test:443 GET /b\n"
     assert remembered == expected, f"the saved rules: {remembered!r}"
@@ -326,7 +330,7 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     out = machine.succeed(shell(curl_status("https://ruled.test/ok/no/x") + curl_status("https://ruled.test/other") + "true"))
     assert out.count("403") == 2, f"curl did not get 403 for a request that a rule denies or the dialog denied: {out}"
     machine.succeed("test $(grep -c ruled.test /tmp/approval-asked) = 1")
-    machine.succeed("grep -qx 'agent-shell: GET ruled.test' /tmp/approval-asked")
+    machine.succeed("grep -qx 'agent-shell-claude: GET ruled.test' /tmp/approval-asked")
     # A deny rule for some paths of GET: the answer for the session allows one request,
     # thus the next one asks again, and the denied path does not ask.
     out = machine.succeed(shell(curl_status("https://narrow.test/a") + curl_status("https://narrow.test/b") + "true"))
@@ -398,10 +402,19 @@ with subtest("directory access approvals, rules, one-shot grants, and CLI flags"
     machine.fail(shell("agent-request-dir ro ~/never-dir"))
     machine.succeed("test $(grep -c never-dir /tmp/dir-approval-asked) = 1")
 
-    # Allow once: next session reads it (and cannot write); the session after does not see it.
+    # agent-shell requires an agent view argument and rejects externally sandboxed profiles.
+    machine.fail(as_alice("cd ~/project && agent-shell -- -c true"))
+    machine.fail(as_alice("cd ~/project && agent-shell profiled-external -- -c true"))
+
+    # Allow once: agent-shell sees it without consuming; the real agent sees it once and consumes it.
     machine.succeed(shell("agent-request-dir ro ~/once-dir"))
     machine.succeed(shell("grep -q once-data /home/alice/once-dir/data && ! touch /home/alice/once-dir/new"))
-    machine.fail(shell("test -e /home/alice/once-dir/data"))
+    machine.succeed(shell("grep -q once-data /home/alice/once-dir/data && ! touch /home/alice/once-dir/new"))
+    machine.succeed(as_alice("cd ~/project && fake 'agent-request-dir ro ~/once-dir' </dev/null"))
+    machine.succeed(shell("grep -q once-data /home/alice/once-dir/data && ! touch /home/alice/once-dir/new", agent="fake"))
+    machine.succeed(as_alice("cd ~/project && fake 'grep -q once-data /home/alice/once-dir/data && ! touch /home/alice/once-dir/new' </dev/null"))
+    machine.fail(as_alice("cd ~/project && fake 'test -e /home/alice/once-dir/data' </dev/null"))
+    machine.fail(shell("test -e /home/alice/once-dir/data", agent="fake"))
 
     # Allow for this project (ro and rw), plus .git/hooks and .vscode protection on rw.
     machine.succeed(shell("agent-request-dir ro ~/project-ro"))
@@ -437,19 +450,20 @@ with subtest("directory access approvals, rules, one-shot grants, and CLI flags"
     # One-off CLI --ro and --rw flags work for one session without saving state.
     machine.succeed(
         as_alice(
-            "cd ~/project && agent-shell-mode sandbox --ro ~/cli-ro --rw ~/cli-rw -- -c "
+            "cd ~/project && agent-shell claude --mode sandbox --ro ~/cli-ro --rw ~/cli-rw -- -c "
             "'grep -q cli-ro-data ~/cli-ro/data && ! touch ~/cli-ro/no && echo ok > ~/cli-rw/ok'"
         )
     )
     machine.succeed("grep -q ok /home/alice/cli-rw/ok")
     machine.fail(shell("test -e /home/alice/cli-ro/data"))
-    machine.fail(as_alice("cd ~/project && agent-shell-mode sandbox --ro ~/.ssh -- -c true"))
-    machine.fail(as_alice("cd ~/project && agent-shell-mode home --ro ~/cli-ro -- -c true"))
+    machine.fail(as_alice("cd ~/project && agent-shell claude --ro ~/.ssh -- -c true"))
+    machine.fail(as_alice("cd ~/project && agent-shell claude --mode home --ro ~/cli-ro -- -c true"))
 
     # agent-approvals prints saved directory rules as valid Nix without duplicating Nix rules.
     out = machine.succeed(as_alice("agent-approvals"))
     for line in [
         "programs.agent-sandbox.approvals.dirs.rules = {",
+        "claude = {",
         "allProjects = {",
         "~/always-dir",
         "~/never-dir",
@@ -479,6 +493,9 @@ with subtest("each profile has its own sandbox home, unsandboxed config dir and 
 
     machine.succeed(run_profiled("profiled-one", "echo one-secret > ~/.profile-marker"))
     machine.succeed(run_profiled("profiled", "grep -q one-secret ~/.profile-marker"))
+    machine.succeed(shell("grep -q one-secret ~/.profile-marker", agent="profiled-one"))
+    machine.succeed(shell("grep -q one-secret ~/.profile-marker", agent="profiled"))
+    machine.fail(shell("test -e ~/.profile-marker", agent="profiled-two"))
     machine.fail(run_profiled("profiled-two", "test -e ~/.profile-marker"))
 
     def run_unsandboxed(cmd):
@@ -596,7 +613,7 @@ p.wait(timeout=10)
     machine.succeed(
         as_alice(
             "rm -f ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop && "
-            "cd ~/project && setsid -f agent-shell -c 'python3 .mcp_client.py hold' </dev/null >/tmp/mcp1.log 2>&1"
+            "cd ~/project && setsid -f agent-shell claude -- -c 'python3 .mcp_client.py hold' </dev/null >/tmp/mcp1.log 2>&1"
         )
     )
     try:

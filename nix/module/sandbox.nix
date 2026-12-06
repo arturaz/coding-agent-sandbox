@@ -20,8 +20,9 @@
 #   modes of agent-sandbox do not work in the outside sandbox, and the profile does not
 #   use the sandbox's home.
 # `<agent>-move-settings` moves the agent's settings from the user's home into the
-# sandbox's home. `agent-shell` and `agent-shell-mode` start a shell in the same
-# sandbox, to see what the agents see. Its prompt starts with the name of the sandbox.
+# sandbox's home. `agent-shell <agent>` starts a shell in the sandbox view of an
+# agent, without consuming one-shot grants. Its prompt starts with the name of the
+# sandbox.
 # In each, `xdg-open` opens only the login pages of the agent in the user's browser
 # (agent-open-url). With `programs.agent-sandbox.clipboardImages`, `wl-paste` and
 # `xclip` (Linux) or `osascript` (macOS) get the images of the user's clipboard
@@ -411,7 +412,8 @@ let
 
       fixedPaths = lib.attrNames fixedFiles;
       readOnly = readOnly ++ cfg.readOnly;
-      systemPaths = sandboxSettings.systemPaths ++ lib.optionals systemMode sandboxSettings.systemModePaths;
+      systemPaths =
+        sandboxSettings.systemPaths ++ lib.optionals systemMode sandboxSettings.systemModePaths;
       hidden = lib.optionals homeMode homeHidden ++ lib.optional (!nixDaemon) daemonSocket;
       inherit agentDomains;
 
@@ -488,12 +490,7 @@ let
         ];
 
       readOnly =
-        (
-          if isDarwin then
-            [ "the system's directories (nono's base profile)" ]
-          else
-            p.systemPaths
-        )
+        (if isDarwin then [ "the system's directories (nono's base profile)" ] else p.systemPaths)
         # In the home mode, `readOnly` is in the home.
         ++ (if homeMode then [ "~/ (your home)" ] else p.readOnly ++ nixDirRo);
 
@@ -563,6 +560,7 @@ let
       mcpDaemonSocket ? null,
       mode ? null,
       profile ? null,
+      consumeOnce ? true,
       ...
     }@args:
     let
@@ -720,7 +718,12 @@ let
               domains = p.agentDomains;
               fixed = p.fixedPaths;
               fixedDirs = p.installs;
-              inherit openNetwork updateMode nixDaemon systemMode;
+              inherit
+                openNetwork
+                updateMode
+                nixDaemon
+                systemMode
+                ;
               daemonMode = isMcpDaemon;
             }
             // lib.optionalAttrs homeMode { home.hidden = p.hidden; }
@@ -796,6 +799,7 @@ let
               rules = cfg.approvals.dirs.ruleLists.${agentName} or [ ];
               saved = "${cfg.approvals.dirs.saved}/${agentName}";
               onceDir = "${cfg.approvals.dirs.once}/${agentName}";
+              onceConsumption = if consumeOnce then "Consume" else "Keep";
               homeHidden = map (h: "~/${h}") cfg.homeHidden;
               inherit protectedDirs;
             };
@@ -1164,39 +1168,69 @@ let
     PS1='\[\e[1;33m\](''${AGENT_SANDBOX_NAME})\[\e[0m\] '"''${PS1:-\\h:\\W \\u\\$ }"
   '';
 
-  # A shell in the sandbox, with `shellPackages`. It can read and reach what each of the
-  # agents can read and reach.
-  agents = lib.attrValues cfg.activeAgents;
-
-  shell = {
-    program = pkgs.writeShellApplication {
-      name = "agent-shell";
-      runtimeInputs = [ pkgs.bashInteractive ] ++ cfg.shellPackages;
-      text = ''exec bash --rcfile ${shellRc} "$@"'';
-    };
-    readOnly = lib.unique (lib.concatMap (a: a.readOnly) agents);
-    forwardPorts = lib.unique (lib.concatMap (a: a.forwardPorts) agents);
-    domains = lib.mergeAttrsList (map (a: a.domains) agents);
-    homeDomains = lib.mergeAttrsList (map (a: a.homeDomains) agents);
-    loginPages = lib.unique (lib.concatMap (a: a.loginPages) agents);
-    loginCodePages = lib.mergeAttrsList (map (a: a.loginCodePages) agents);
-    fixedFiles = lib.mergeAttrsList (map (a: a.fixedFiles) agents);
-    projectState = lib.mergeAttrsList (map (a: a.projectState) agents);
-    whyNoUnsandboxed = "outside the sandbox, use your own shell.";
+  # Shell views for each sandboxed agent instance and default profile alias.
+  shellProgram = pkgs.writeShellApplication {
+    name = "agent-shell-bash";
+    runtimeInputs = [ pkgs.bashInteractive ] ++ cfg.shellPackages;
+    text = ''exec bash --rcfile ${shellRc} "$@"'';
   };
 
-  shellCommands = [
-    (sandboxed
+  sandboxedInstances = lib.filterAttrs (_: inst: !inst.externallySandboxed) cfg.agentInstances;
+
+  shellViewModes = lib.mapAttrs (
+    name: inst:
+    let
+      spec = cfg.agents.${inst.agent} // {
+        program = shellProgram;
+        install = null;
+        watched = null;
+      };
+    in
+    lib.mapAttrsToList
+      (mode: args: {
+        name = mode;
+        program = lib.getExe (sandboxed (args // { consumeOnce = false; }));
+        files = if cfg.modes.${mode}.files == "home" then "Home" else "Project";
+      })
       (sandboxModes {
+        name = "agent-shell-${name}";
+        agentName = name;
+        inherit spec;
+        inherit (inst) sandboxHome projectStore profile;
+      })
+  ) sandboxedInstances;
+
+  profileShellAliases = lib.concatLists (
+    lib.mapAttrsToList (
+      agent: _:
+      let
+        defaultEntry = defaultInstanceOf agent;
+      in
+      lib.optional
+        (
+          cfg.profiles.${agent} or { } != { }
+          && defaultEntry != null
+          && !defaultEntry.value.externallySandboxed
+        )
+        {
+          name = agent;
+          modes = shellViewModes.${defaultEntry.name};
+        }
+    ) cfg.activeAgents
+  );
+
+  shellViews =
+    lib.mapAttrsToList (name: modes: { inherit name modes; }) shellViewModes ++ profileShellAliases;
+
+  shellCommand =
+    if shellViews == [ ] then
+      null
+    else
+      scriptsCommand {
         name = "agent-shell";
-        spec = shell;
-      }).sandbox
-    )
-    (modeCommand {
-      name = "agent-shell";
-      spec = shell;
-    })
-  ];
+        subcommand = "agent-shell";
+        settings.views = shellViews;
+      };
 
   # Runs an HTTP MCP server inside its peer sandbox and exposes it on
   # `$AGENT_SANDBOX_SOCKETS/daemon.sock` once `127.0.0.1:$AGENT_MCP_PORT` accepts
@@ -1340,7 +1374,7 @@ in
         name = "agent-sandbox";
         paths =
           commands
-          ++ shellCommands
+          ++ lib.optional (shellCommand != null) shellCommand
           ++ [ denials ]
           ++ lib.optional (cfg.sharedMcp != { }) sharedMcpClient
           ++ lib.optional (cfg.approvals.command != null) cfg.approvals.command

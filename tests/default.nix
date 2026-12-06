@@ -64,6 +64,14 @@ let
       programs.agent-sandbox.approvals.rules.not-an-agent."example.com:443".allow = [ { } ];
     };
 
+    "an approval rule for agent-shell" = withAllAgents {
+      programs.agent-sandbox.approvals.rules.agent-shell."example.com:443".allow = [ { } ];
+    };
+
+    "a directory approval rule for agent-shell" = withAllAgents {
+      programs.agent-sandbox.approvals.dirs.rules.agent-shell.allProjects.readOnly = [ "~/work" ];
+    };
+
     "an approval rule without a port" = withAllAgents {
       programs.agent-sandbox.approvals.rules.claude."example.com".allow = [ { } ];
     };

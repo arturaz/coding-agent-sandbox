@@ -6,6 +6,7 @@ package agentsandbox.lib
 import cats.Show
 import cats.effect.IO
 import cats.syntax.all.*
+import com.monovore.decline.Opts
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
 
@@ -133,7 +134,27 @@ object DirRule:
 object DirInput extends TextNewtype
 type DirInput = DirInput.Type
 
-/** A directory grant passed to a session (one-shot file or `agent-mode` flags). */
+/** Whether `agent-sandbox` consumes per-project one-shot grants on start. */
+enum OnceConsumption derives upickle.default.Reader:
+  /** Delete the one-shot grant file when the session starts (real agent start). */
+  case Consume
+
+  /** Read the one-shot grant file without deleting it (`agent-shell` inspection). */
+  case Keep
+
+/** The files that a sandbox mode shows (`files` in modes.nix). */
+enum ModeFiles derives upickle.default.Reader:
+  /** The project, read-write. */
+  case Project
+
+  /** All of the user's home, read-only, except `homeHidden`. */
+  case Home
+
+/** Extra `--ro` and `--rw` directory arguments passed on the command line. */
+final case class ExtraDirInputs(readOnly: Vector[DirInput], readWrite: Vector[DirInput]):
+  def nonEmpty: Boolean = readOnly.nonEmpty || readWrite.nonEmpty
+
+/** A directory grant passed to a session (one-shot file or CLI flags). */
 final case class ExtraDir(path: os.Path, access: DirAccess) derives upickle.default.ReadWriter
 
 /** A directory grant that has passed symlink resolution and safety validation. */
@@ -360,6 +381,22 @@ object DirPolicy:
       if os.exists(file, followLinks = false) then
         val _ = os.remove(file)
     }.handleError(_ => ())
+
+  /** Repeatable `--ro` and `--rw` directory options shared by `agent-mode` and `agent-shell`. */
+  val extraDirOpts: Opts[ExtraDirInputs] =
+    val ro = Opts.options[String]("ro", "Give this session read-only access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
+    val rw = Opts.options[String]("rw", "Give this session read-write access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
+    (ro, rw).mapN(ExtraDirInputs.apply)
+
+  /** Resolves `inputs` against `home` and `cwd`, returning `AGENT_SANDBOX_EXTRA_DIRS` env. */
+  def extraDirsEnv(inputs: ExtraDirInputs, home: os.Path, cwd: os.Path): ScriptT[Env] =
+    if !inputs.nonEmpty then Env.empty.pure[ScriptT]
+    else
+      async[ScriptT] {
+        val roDirs = inputs.readOnly.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadOnly))).await
+        val rwDirs = inputs.readWrite.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadWrite))).await
+        Env(Map(extraDirsEnvVar.unwrap -> upickle.default.write(roDirs ++ rwDirs)))
+      }
 
   /** Converts `path` under `home` to `~/...` for portable Nix export. */
   def toHomePath(path: os.Path, home: os.Path): String =

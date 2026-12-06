@@ -223,7 +223,7 @@ in
     {
       # The agents' commands install Claude Code and Codex with npm into this prefix,
       # and set it for the agents' own updates (nix/lib/self-updating.nix). It is also the
-      # prefix of a `npm install --global` in `agent-shell`.
+      # prefix of a `npm install --global` in `agent-shell <agent>`.
       NPM_CONFIG_PREFIX = "${home}/.local";
 
       # nono comes from nixpkgs (`nonoPackage`), thus it must not look for

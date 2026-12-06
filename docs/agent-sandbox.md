@@ -49,14 +49,15 @@ The commands of each agent:
 - `claude-move-settings`: moves the agent's settings from your home into the
   sandbox's home (see [Using it](#using-it)).
 
-To see what the agents see, run `agent-shell` in a project. It starts a shell in the
-same sandbox, with the programs of `programs.agent-sandbox.shellPackages` (for
-example, a file manager). The shell can read the files that each of the agents can
-read.
-`agent-shell-mode` starts it in the other modes (`open-network`, `system`, `home`
-and your own). The prompt of each shell starts with the name of its sandbox (for example,
-`(agent-shell-system)`). Thus you see that you are in the sandbox, and in which
-sandbox.
+To see what an agent sees, run `agent-shell <agent>` in a project (for example,
+`agent-shell claude`). It starts a shell in that agent's sandbox view, with the
+programs of `programs.agent-sandbox.shellPackages` (for example, a file manager).
+Pass `--mode <mode>` to enter another mode (`open-network`, `system`, `home`, or
+your own), and `--ro <dir>` or `--rw <dir>` to add extra directories for that
+shell. `agent-shell` reads the agent's saved grants and pending one-shot grants,
+without consuming the one-shot grants. The prompt of each shell starts with the name
+of its sandbox (for example, `(agent-shell-claude-system)`). Thus you see that you
+are in the sandbox, and in which sandbox.
 
 Claude Code and `agy` also show the sandbox mode and the profile in their status line
 (`inside/status-line.sh`, set through `--settings` in `nix/module/agents.nix`). Each
@@ -65,7 +66,7 @@ For a profiled agent, it also sets `AGENT_SANDBOX_PROFILE`. The status line show
 `sandbox` in green, other modes and `outside sandbox` in yellow, and `UNSANDBOXED` in
 red.
 
-`claude`, `agent-shell` and their modes (except `unsandboxed`) run `agent-sandbox`
+`claude`, `agent-shell <agent>` and their modes (except `unsandboxed`) run `agent-sandbox`
 (`scala/mains/AgentSandbox.scala`), which starts nono in bubblewrap, and
 the program in nono. Both files have a list of what the sandbox shows. `claude-mode`
 runs `agent-mode` (`scala/mains/AgentMode.scala`), which starts the
@@ -159,8 +160,8 @@ domains, each with a comment that says why:
   - Off by default: `nonoDocs` (nono's website).
 - `agentDomains.<agent>` in `nix/module/sandbox-settings.nix`: the API, the
   renewal of the login and the updates of one
-  agent. Thus an agent does not reach the API of another agent. `agent-shell` reaches
-  the domains of all agents.
+  agent. Thus an agent does not reach the API of another agent. `agent-shell <agent>`
+  reaches only that agent's domains.
 
 Each domain is a way for an agent to send data out, with a token of its own (for
 example, a `git push` to a repository of someone else). Thus the lists have only what
@@ -180,7 +181,7 @@ paths) only for a domain where the agent cannot send data to other persons:
 When a request fails with HTTP status 403 from the proxy, add only that method and
 path, with a comment that says why. To see which requests the proxy refused, run
 `agent-denials` outside the sandbox. Each line has the time, the command (`claude`,
-`agent-shell`), the project, and the reason with the method, the path and the domain:
+`agent-shell-claude`), the project, and the reason with the method, the path and the domain:
 
 ```
 2026-11-25 17:04:27  claude  /home/you/work/project  endpoint rules denied POST /v1/sessions: no rule matched on api.anthropic.com:443
@@ -325,7 +326,7 @@ the socket: then it can show a dialog, but the answer grants nothing.
 #### Rules
 
 Before the dialog, agent-approve applies the rules of the agent and profile
-(`claude`, `claude-work`, `agent-shell`). They come from two places, with the same
+(`claude`, `claude-work`). They come from two places, with the same
 form:
 
 - The Nix settings: `programs.agent-sandbox.approvals.rules`.
@@ -988,8 +989,8 @@ To install a program for the agents (for example, `metals-mcp` for a Scala proje
 it in the sandbox's home. `npm install --global` does not work in the sandbox: its
 directories are the [installs](#installs-and-updates), which are read-only. To
 install a program from a domain that the list does not have, run
-`agent-shell-mode open-network` in a terminal, and install it there (for example,
-`cs install metals-mcp`). Then restart the agent.
+`agent-shell claude --mode open-network` in a terminal, and install it there (for
+example, `cs install metals-mcp`). Then restart the agent.
 
 To start again from an empty home, stop all agents and delete `programs.agent-sandbox.home`.
 
@@ -999,7 +1000,7 @@ All sessions of all projects run the agents' programs from their installs in the
 agents' home (`installs` in `nix/module/sandbox-settings.nix`: npm's
 `~/.local/lib/node_modules` and `~/.local/bin`). If an agent could change them, a
 prompt injection in one project could change the agent of all later sessions. Thus
-the installs are read-only in all sessions, also in `agent-shell`.
+the installs are read-only in all sessions, also in `agent-shell <agent>`.
 
 Only the install sandbox (`<agent>-install`, `Access.Update` in
 `scala/mains/AgentSandbox.scala`) writes them. It has no project and none of your

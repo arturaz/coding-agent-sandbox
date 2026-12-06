@@ -14,7 +14,7 @@ import _root_.cps.monads.catsEffect.given
 import agentsandbox.lib.*
 import agentsandbox.lib.given
 
-/** An agent and profile (`claude`, `claude-work`, `agent-shell`).
+/** An agent and profile (`claude`, `claude-work`).
   *
   * @param rules
   *   Its network rules in the Nix settings.

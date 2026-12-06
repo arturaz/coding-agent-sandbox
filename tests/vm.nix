@@ -1,6 +1,6 @@
-# A NixOS VM in which a user runs `agent-shell` (the package of standalone.nix, no
-# Home Manager), and vm.py checks what the sandbox shows and lets through. The machine
-# has an ssh server for a mode with ssh.
+# A NixOS VM in which a user runs `agent-shell claude` (the package of standalone.nix,
+# no Home Manager), and vm.py checks what the sandbox shows and lets through. The
+# machine has an ssh server for a mode with ssh.
 {
   pkgs,
   mkAgentSandbox,
@@ -38,7 +38,7 @@ let
 
         # Rules in Nix: they do not ask. A deny rule for some paths makes an answer for
         # the session (narrow.test) apply to one request only.
-        programs.agent-sandbox.approvals.rules.agent-shell = {
+        programs.agent-sandbox.approvals.rules.claude = {
           "ruled.test:443" = {
             allow = [
               {
@@ -77,7 +77,7 @@ let
           '';
         };
 
-        programs.agent-sandbox.approvals.dirs.rules.agent-shell = {
+        programs.agent-sandbox.approvals.dirs.rules.claude = {
           allProjects = {
             readOnly = [ "/tmp/nix-dir-ro" ];
             deny = [ "/tmp/nix-dir-denied" ];

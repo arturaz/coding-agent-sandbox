@@ -26,9 +26,9 @@ import agentsandbox.lib.given
   * (`Service.parseUserConfig`).
   *
   * @param name
-  *   The command of the sandbox (`claude`, `agent-shell`), for the dialog.
+  *   The command of the sandbox (`claude`, `agent-shell-claude`), for the dialog.
   * @param instance
-  *   The agent and profile (`claude`, `claude-work`, `agent-shell`): the rules and the
+  *   The agent and profile (`claude`, `claude-work`): the rules and the
   *   saved answers are its own.
   * @param dialog
   *   The program that asks the user. Its arguments: the seconds that it waits, the

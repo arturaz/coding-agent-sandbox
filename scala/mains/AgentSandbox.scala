@@ -549,6 +549,8 @@ final case class DirApproval(receiver: os.Path, bin: os.Path, socket: os.RelPath
   *   The file with permanent directory rules from dialog answers.
   * @param onceDir
   *   The directory with per-project one-shot grants (`allow-once`).
+  * @param onceConsumption
+  *   Whether to consume `onceDir` on start (`Consume` for agents, `Keep` for `agent-shell`).
   * @param homeHidden
   *   Hidden credential and history paths in the user's home.
   * @param protectedDirs
@@ -558,13 +560,14 @@ final case class DirAccessConfig(
     rules: Vector[DirRule],
     saved: os.Path,
     onceDir: os.Path,
+    onceConsumption: OnceConsumption,
     homeHidden: Vector[os.Path],
     protectedDirs: Vector[os.Path]
 ) derives upickle.default.Reader
 
 /** The settings nix/module/sandbox.nix writes. */
 final case class Config(
-    /** The command of the sandbox (`claude`, `agent-shell`). nono's audit has it as the
+    /** The command of the sandbox (`claude`, `agent-shell-claude`). nono's audit has it as the
       * name of the session.
       */
     name: CommandName,
@@ -1519,7 +1522,10 @@ object Main:
           val hidden = (hiddenProtected ++ hiddenDenied).distinct
           if normalized.nonEmpty then
             progress(msg"Extra directories: ${normalized.map(d => show"${d.path} (${d.access.label})").mkString(", ")}.").await
-          ResolvedExtraDirs(normalized, hidden, Some(onceFile))
+          val onceToConsume = da.onceConsumption match
+            case OnceConsumption.Consume => Some(onceFile)
+            case OnceConsumption.Keep    => None
+          ResolvedExtraDirs(normalized, hidden, onceToConsume)
         }
 
       case _ => ResolvedExtraDirs(Vector.empty, Vector.empty, None).pure[ScriptT]

@@ -55,14 +55,6 @@ object Danger:
   */
 final case class Summary(danger: Danger, files: Help, network: Help, system: Help, use: Help, harm: Vector[Help])
 
-/** The files that the agent reads in a mode (`files` in modes.nix). */
-enum Files derives upickle.default.Reader:
-  /** The project, read-write. */
-  case Project
-
-  /** All of the user's home, read-only, except `homeHidden`. */
-  case Home
-
 /** The network that the agent reaches in a mode (`network` in modes.nix). */
 enum Reach derives upickle.default.Reader:
   /** Only the listed domains. */
@@ -100,7 +92,7 @@ final case class SshHost(name: SshName, target: SshTarget) derives upickle.defau
   *   the hosts on which the agent runs any command. Empty: no ssh.
   */
 final case class Capabilities(
-    files: Files,
+    files: ModeFiles,
     network: Reach,
     system: SystemView,
     nix: NixBuild,
@@ -110,18 +102,18 @@ final case class Capabilities(
 
   def danger: Danger =
     if network == Reach.Open || ssh.nonEmpty || nix == NixBuild.Daemon then Danger.High
-    else if files == Files.Home then Danger.Medium
+    else if files == ModeFiles.Home then Danger.Medium
     else Danger.Low
 
   def summary(use: Help): Summary =
     val filesHelp = files match
-      case Files.Project => Help("the project (read-write), the agents' own home. Not your other files.")
-      case Files.Home    => Help("all of your home, read-only, except the credentials (ssh, keyrings, logins, browsers).")
+      case ModeFiles.Project => Help("the project (read-write), the agents' own home. Not your other files.")
+      case ModeFiles.Home    => Help("all of your home, read-only, except the credentials (ssh, keyrings, logins, browsers).")
 
     val reach = (files, network) match
-      case (_, Reach.Open) => "all of the network. It can send the project's files to any server."
-      case (Files.Home, _) => "only its API: all that it reads goes to its vendor."
-      case _ => "only the listed domains (by default GitHub and npm read-only, the Nix cache) and its API."
+      case (_, Reach.Open)    => "all of the network. It can send the project's files to any server."
+      case (ModeFiles.Home, _) => "only its API: all that it reads goes to its vendor."
+      case _                  => "only the listed domains (by default GitHub and npm read-only, the Nix cache) and its API."
 
     val more = Option.when(domains.nonEmpty)(show" Also ${domains.mkString(", ")}.")
     val hosts = Option.when(ssh.nonEmpty)(
@@ -136,13 +128,13 @@ final case class Capabilities(
         Help("sees the services, the journal, the processes, the network and the disks. Changes nothing (only suspend, with `programs.agent-sandbox.allowSuspend`).")
 
     val filesHarm = files match
-      case Files.Project =>
+      case ModeFiles.Project =>
         Vector(
           Help("It deletes or changes the project's files. Keep a copy outside the sandbox (push the changes)."),
           Help("It puts harmful code into the project (a build script, a test, a dependency). That code runs without the sandbox when you build, test or deploy the project.")
         )
 
-      case Files.Home =>
+      case ModeFiles.Home =>
         Vector(
           Help("It sends your private files (documents, mail, the secrets of other projects) to its vendor."),
           Help("It gives a wrong answer, because a file in your home has a prompt injection. For example, it tells you to delete a file that you need, or to run a harmful command.")
@@ -310,7 +302,7 @@ final case class Config(name: CommandName, modes: Vector[SandboxedMode], unsandb
 /** What agent-mode does. */
 enum Action:
   /** Start the agent in `mode`, with extra `--ro`/`--rw` directories and `agentArgs`. */
-  case Start(mode: ModeName, readOnly: Vector[DirInput], readWrite: Vector[DirInput], agentArgs: CliArgs)
+  case Start(mode: ModeName, extraDirs: ExtraDirInputs, agentArgs: CliArgs)
 
   /** Show the exact access of `mode`. None: of all modes. */
   case Details(mode: Option[ModeName])
@@ -380,12 +372,9 @@ object Main:
   /** The command line, with the modes of the settings (None: without settings). */
   def commandFor(config: Option[Config]): Command[Args] =
     val mode = modeChoice(config)
-    val roOpts = Opts.options[String]("ro", "Give this session read-only access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
-    val rwOpts = Opts.options[String]("rw", "Give this session read-write access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
     val start = (
       Opts.argument[ModeName]()(using mode.argument),
-      roOpts,
-      rwOpts,
+      DirPolicy.extraDirOpts,
       Opts.arguments[String]("agent-arg").map(a => CliArgs(a.toList)).withDefault(CliArgs(Nil))
     ).mapN(Action.Start.apply)
     val details = (
@@ -446,10 +435,9 @@ object Main:
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val WithSettings(config, args) = Service.parseWithSettings(readConfig, commandFor, cliArgs).await
     args.action match
-      case Action.Start(m, ro, rw, agentArgs) =>
-        val hasExtra = ro.nonEmpty || rw.nonEmpty
+      case Action.Start(m, extraDirs, agentArgs) =>
         val env =
-          if !hasExtra then Env.empty
+          if !extraDirs.nonEmpty then Env.empty
           else
             val home = IO(os.home).liftToScript.await
             val cwd = IO(os.pwd).liftToScript.await
@@ -459,17 +447,12 @@ object Main:
 
               case _ =>
                 val s = config.sandboxed(m).await
-                failUnless(s.capabilities.files != Files.Home)(
+                failUnless(s.capabilities.files != ModeFiles.Home)(
                   msg"--ro and --rw cannot be used with mode $m because it reads your home."
                 ).await
                 s
             val _ = modeConfig
-            val resolveAll = (inputs: Vector[DirInput], access: DirAccess) =>
-              inputs.traverse(raw => DirPolicy.resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, access)))
-            val roDirs = resolveAll(ro, DirAccess.ReadOnly).await
-            val rwDirs = resolveAll(rw, DirAccess.ReadWrite).await
-            val extra = roDirs ++ rwDirs
-            Env(Map(DirPolicy.extraDirsEnvVar.unwrap -> upickle.default.write(extra)))
+            DirPolicy.extraDirsEnv(extraDirs, home, cwd).await
         val program = (m, config.unsandboxed) match
           case (ModeName.unsandboxed, Unsandboxed.On(p)) => p.pure[ScriptT]
           case _ => config.sandboxed(m).map(_.program)

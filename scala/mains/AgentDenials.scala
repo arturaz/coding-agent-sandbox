@@ -1,7 +1,7 @@
 // agent-denials (nix/module/sandbox.nix): shows the network requests of the
 // coding agents in the sandbox that nono's proxy refused, from nono's audit of each
 // session (`Nono.state` in agent-sandbox). Each line has the time, the command of the
-// sandbox (`claude`, `agent-shell`), the project, and nono's reason (the method, the
+// sandbox (`claude`, `agent-shell-claude`), the project, and nono's reason (the method, the
 // path and the domain). `agent-denials clear` hides the refused requests until now
 // (`Config.cleared`). Run it outside the sandbox: the agents cannot read the audit.
 // See docs/agent-sandbox.md.

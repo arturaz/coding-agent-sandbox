@@ -24,9 +24,8 @@ let
     package = top.programPackage;
   };
 
-  # The agents and profiles that have rules: each instance (profiles.nix), and the
-  # shell (`agent-shell`).
-  instances = lib.attrNames top.agentInstances ++ [ "agent-shell" ];
+  # The agents and profiles that have rules: each instance (profiles.nix).
+  instances = lib.attrNames top.agentInstances;
 
   # The paths of a rule, as `PathPattern.parse` in agent-approve: from `/`, without
   # spaces and other glob characters, `**` only as a whole segment.
@@ -379,8 +378,8 @@ in
       };
 
       description = ''
-        The rules of the dialog, for each agent and profile (`claude`, `claude-work`,
-        `agent-shell`), then for each destination (`<host>:<port>`). A request that a
+        The rules of the dialog, for each agent and profile (`claude`, `claude-work`),
+        then for each destination (`<host>:<port>`). A request that a
         rule covers does not ask. A deny rule wins over an allow rule. The rules have
         the same form as the lines in `saved`, and `agent-approvals` prints those as
         Nix for this option. A domain here stays not listed: its other requests ask.
@@ -453,8 +452,8 @@ in
         default = { };
 
         description = ''
-          Directory access rules for each agent and profile (`claude`, `claude-work`,
-          `agent-shell`), scoped to `allProjects` or one project in `projects`.
+          Directory access rules for each agent and profile (`claude`, `claude-work`),
+          scoped to `allProjects` or one project in `projects`.
         '';
       };
 

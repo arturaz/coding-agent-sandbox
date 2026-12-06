@@ -50,7 +50,8 @@ so that `claude` uses it. Set `externallySandboxed = true` on a profile when an
 outside sandbox already contains it and it must start without agent-sandbox. Such a
 profile has no `-mode` command.
 
-Also `agent-shell` (a shell in the same sandbox, to see what the agents see),
+Also `agent-shell <agent>` (a shell in that agent's sandbox view, without consuming
+one-shot grants),
 `agent-denials` (the requests that the proxy refused, to find a missing domain) and
 `agent-summarize` (it asks the agents in a set order about the text on its input, see
 docs/agent-sandbox.md).
