@@ -65,6 +65,9 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   active voice, no semicolons. Do not change a string that a test or other code
   matches on.
 - Keep `README.md` and `docs/` in sync when you change how things work.
+- Do not run builds, evaluations, or tests when you only changed comments, prose, or
+  docs. Also skip them when a pure Nix refactor leaves the target derivation path
+  (`drvPath`) unchanged.
 
 ## Scala
 
