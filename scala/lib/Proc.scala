@@ -251,7 +251,7 @@ object Proc:
       merge: Stderr = Stderr.Terminal
   ): Resource[IO, os.SubProcess] =
     Resource.make(
-      IO.blocking(
+      spawnOnOwnThread(
         proc.spawn(
           cwd = cwd,
           env = env.unwrap,
@@ -263,6 +263,29 @@ object Proc:
         )
       )
     )(p => IO.blocking(if p.isAlive() then p.destroy()))
+
+  /** Starts a child with `spawn` on a new thread, which then waits until the child
+    * exits.
+    *
+    * A child that sets a parent-death signal (`prctl(PR_SET_PDEATHSIG)`, such as
+    * `bwrap --die-with-parent`) gets it when the thread that forked it ends, not when
+    * this process ends. A thread of the blocking pool of cats-effect ends after some
+    * time without work, thus it killed a child that was still running. The thread is a
+    * daemon: this program can end before the child.
+    */
+  private def spawnOnOwnThread(spawn: => os.SubProcess): IO[os.SubProcess] =
+    IO.async_[os.SubProcess] { cb =>
+      val thread = Thread(() =>
+        Either.catchNonFatal(spawn) match
+          case Right(p) =>
+            cb(Right(p))
+            val _ = p.waitFor()
+
+          case Left(err) => cb(Left(err))
+      )
+      thread.setDaemon(true)
+      thread.start()
+    }
 
   /** As [[status]], failing unless it exits 0. */
   def succeed(proc: os.proc, cwd: os.Path): ScriptT[Unit] =
@@ -297,7 +320,9 @@ object Proc:
     * when this program ends.
     */
   def background(proc: os.proc, cwd: os.Path): IO[os.SubProcess] =
-    IO.blocking(proc.spawn(cwd = cwd, stdin = os.Inherit, stdout = os.Inherit, stderr = os.Inherit, destroyOnExit = false))
+    spawnOnOwnThread(
+      proc.spawn(cwd = cwd, stdin = os.Inherit, stdout = os.Inherit, stderr = os.Inherit, destroyOnExit = false)
+    )
 
   /** Runs `proc` until it ends and returns its exit status. Each line of its stdout
     * goes to `f` as it comes, and its stderr goes to the terminal. Canceling kills it.
