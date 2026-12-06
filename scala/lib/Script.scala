@@ -5,7 +5,9 @@ import _root_.cps.*
 import cats.data.EitherT
 import cats.effect.{ExitCode, FiberIO, IO, IOApp, Outcome, OutcomeIO, Resource}
 import cats.effect.std.Console
+import cats.effect.unsafe.IORuntimeConfig
 import cats.syntax.all.*
+import scala.concurrent.duration.Duration
 import yantl.AsString
 
 /** Why a script stops before its end. It is not an exception: whatever can stop the
@@ -150,6 +152,14 @@ def progress(message: Message): IO[Unit] =
   */
 trait ScriptApp extends IOApp:
   def program(args: CliArgs): ScriptT[ExitCode]
+
+  /** Disables the CPU starvation check of cats-effect. These commands are CLI tools
+    * and session helpers, not async servers. Under host load or after suspend, the
+    * check prints a warning to stderr. That warning appears in agent sessions or
+    * mixes into socket replies.
+    */
+  override protected def runtimeConfig: IORuntimeConfig =
+    super.runtimeConfig.copy(cpuStarvationCheckInitialDelay = Duration.Inf)
 
   final override def run(args: List[String]): IO[ExitCode] =
     program(CliArgs(args)).value.flatMap {
