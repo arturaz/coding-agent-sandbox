@@ -430,6 +430,23 @@ object Proc:
         else Pid(pid)
       }
     }
+      // Until the child calls setsid(), its process group does not exist: a check of the
+      // group (`isProcessGroupAlive`) finds it dead, and `stopProcessGroup` stops nothing.
+      // Thus the PID is a process group ID only after this wait.
+      .flatTap(pid => IO(sessionWait.fromNow).flatMap(awaitSession(pid, _)))
+
+  /** The longest time that `spawnDetached` waits for the child's setsid(). The child
+    * calls it right after fork(), thus this is only a limit for a stuck system.
+    */
+  private val sessionWait: FiniteDuration = 5.seconds
+
+  /** Waits until `pid` leads its own session (it called setsid()), or until `deadline`. */
+  private def awaitSession(pid: Pid, deadline: Deadline): IO[Unit] =
+    IO((unistd.getsid(pid.unwrap) == pid.unwrap, deadline.hasTimeLeft())).flatMap {
+      case (true, _) | (false, false) => IO.unit
+
+      case (false, true) => IO.sleep(1.millis) >> awaitSession(pid, deadline)
+    }
 
   /** Whether any process in process group `pgid` is still alive. */
   def isProcessGroupAlive(pgid: Pid): IO[Boolean] = IO.blocking {

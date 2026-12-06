@@ -86,6 +86,17 @@ final case class ClientConfig(
     servers: Map[McpServerName, ServerSpec]
 ) derives upickle.default.Reader
 
+/** How the start of a shared MCP daemon ended (`DaemonManager.waitReady`). */
+enum Readiness:
+  /** `daemon.sock` accepts connections. */
+  case Ready
+
+  /** All processes of the daemon stopped before `daemon.sock` accepted connections. */
+  case Exited
+
+  /** `daemon.sock` did not accept connections within `readyTimeout`. */
+  case TimedOut
+
 /** What `agent-mcp` runs: the stdio-to-HTTP bridge, or a single relayed socket
   * connection invoked by local socat (`--connect`).
   */
@@ -169,10 +180,16 @@ object DaemonManager:
               Env(Map(daemonSocketDirVar.unwrap -> paths.sockDir.toString))
             )
             _ <- Files.writeWhole(paths.pidFile, show"${pid.unwrap}\n")
-            ready <- waitReady(paths, pid, spec.readyTimeout)
-            _ <-
-              if ready then IO.unit
-              else
+            readiness <- waitReady(paths, pid, spec.readyTimeout)
+            _ <- readiness match
+              case Readiness.Ready => IO.unit
+
+              case Readiness.Exited =>
+                IO.raiseError(
+                  java.io.IOException(show"shared MCP daemon stopped before it was ready (see ${paths.logFile}).")
+                )
+
+              case Readiness.TimedOut =>
                 Proc.stopProcessGroup(pid, stopWait) >>
                   IO.raiseError(
                     java.io.IOException(
@@ -183,17 +200,17 @@ object DaemonManager:
       }
     }
 
-  private def waitReady(paths: DaemonPaths, pid: Pid, timeout: Seconds): IO[Boolean] =
+  private def waitReady(paths: DaemonPaths, pid: Pid, timeout: Seconds): IO[Readiness] =
     val maxAttempts = timeout.unwrap * 10
-    def loop(left: Int): IO[Boolean] =
+    def loop(left: Int): IO[Readiness] =
       UnixSocket.canConnect(paths.socket).flatMap {
-        case true => IO.pure(true)
+        case true => IO.pure(Readiness.Ready)
 
-        case false if left <= 0 => IO.pure(false)
+        case false if left <= 0 => IO.pure(Readiness.TimedOut)
 
         case false =>
           Proc.isProcessGroupAlive(pid).flatMap {
-            case false => IO.pure(false)
+            case false => IO.pure(Readiness.Exited)
 
             case true => IO.sleep(100.millis) >> loop(left - 1)
           }
