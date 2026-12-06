@@ -103,6 +103,10 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   for the user to copy) goes through `Output.plain`.
 - A parameter or a case class field whose name and type do not tell its meaning gets a
   `@param <name>` line in the Scaladoc: what it holds, and when it is empty or `None`.
+- `IO.blocking` holds only the call that blocks (a system call, a file operation). Do
+  not wait in it. A loop that polls, or a wait for some time, is an `IO` loop with
+  `IO.sleep`, never `Thread.sleep`. Read the clock (`Deadline.now`, `fromNow`) in `IO`
+  too.
 - Scala Native: JVM-only APIs (`System.console`, `sun.misc.Signal`, Java's
   `sys.props`) do not link or are not set. Use `scala.scalanative.posix`/`libc` or a
   program. Start processes only through `Proc`.
