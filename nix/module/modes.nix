@@ -113,7 +113,9 @@ let
 
         description = ''
           Whether the agent runs the commands that show the system, outside the sandbox
-          (host-commands.nix): `systemctl status`, `journalctl`, `ps`, ...
+          (host-commands.nix): `systemctl status`, `journalctl`, `ps`, ... On Linux,
+          the sandbox also shows `/var/log` read-only (`systemModePaths` in
+          sandbox-settings.nix).
         '';
       };
 

@@ -548,6 +548,16 @@ with subtest("the system mode allows only the listed host-command verbs and opti
     checks += [f"check 126 {cmd}" for cmd in refused]
     machine.succeed(shell("\n".join(checks), mode="system"))
 
+with subtest("only a mode with system reads /var/log, read-only"):
+    machine.succeed("echo log-entry > /var/log/agent-sandbox-test.log && chmod 644 /var/log/agent-sandbox-test.log")
+    machine.succeed("echo root-secret > /var/log/agent-sandbox-root.log && chmod 600 /var/log/agent-sandbox-root.log")
+    machine.fail(shell("cat /var/log/agent-sandbox-test.log"))
+    machine.succeed(shell("grep -q log-entry /var/log/agent-sandbox-test.log", mode="system"))
+    machine.fail(shell("cat /var/log/agent-sandbox-root.log", mode="system"))
+    machine.fail(shell("touch /var/log/agent-sandbox-write", mode="system"))
+    machine.succeed(shell("grep -q log-entry /var/log/agent-sandbox-test.log", mode="home", cwd="~"))
+    machine.succeed("rm -f /var/log/agent-sandbox-test.log /var/log/agent-sandbox-root.log")
+
 with subtest("shared MCP servers share one sandboxed daemon across agents and stop on last exit"):
     import json
 

@@ -7,8 +7,8 @@
 # - network `open`: it reaches all of the network, also in the sandbox (network.nix).
 # - `system`, `ssh`: it runs the commands of host-commands.nix outside the sandbox
 #   (agent-host-command). With `system`, the commands that show the system: on Linux
-#   systemctl, journalctl, ps, ..., and on macOS launchctl, log, ps, ... With `ssh`,
-#   `ssh <host> <command>`.
+#   systemctl, journalctl, ps, ... (and `/var/log` read-only), and on macOS launchctl,
+#   log, ps, ... With `ssh`, `ssh <host> <command>`.
 # - files `home`: it reads the user's home, but not `homeHidden` (sandbox-settings.nix).
 #   It reaches only the agent's own domains that do not send data to other persons,
 #   and writes only to its own home.
@@ -371,6 +371,7 @@ let
       homeMode ? false,
       updateMode ? false,
       nixDaemon ? false,
+      systemMode ? false,
       readOnly,
       domains,
       homeDomains,
@@ -408,6 +409,7 @@ let
 
       fixedPaths = lib.attrNames fixedFiles;
       readOnly = readOnly ++ cfg.readOnly;
+      systemPaths = sandboxSettings.systemPaths ++ lib.optionals systemMode sandboxSettings.systemModePaths;
       hidden = lib.optionals homeMode homeHidden ++ lib.optional (!nixDaemon) daemonSocket;
       inherit agentDomains;
 
@@ -488,7 +490,7 @@ let
           if isDarwin then
             [ "the system's directories (nono's base profile)" ]
           else
-            sandboxSettings.systemPaths
+            p.systemPaths
         )
         # In the home mode, `readOnly` is in the home.
         ++ (if homeMode then [ "~/ (your home)" ] else p.readOnly ++ nixDirRo);
@@ -547,6 +549,7 @@ let
       homeMode ? false,
       updateMode ? false,
       nixDaemon ? false,
+      systemMode ? false,
       sandboxHome ? cfg.home,
       projectStore ? cfg.projectStore,
       forwardPorts,
@@ -589,6 +592,7 @@ let
           homeMode = false;
           updateMode = true;
           nixDaemon = false;
+          systemMode = false;
           hostCommands = { };
           sshHosts = { };
           forwardPorts = [ ];
@@ -696,7 +700,7 @@ let
               inherit (cfg.linux) bwrap;
               setpriv = lib.getExe' pkgs.util-linux "setpriv";
               seccomp = "${seccompFilter}/bin/agent-seccomp";
-              system = sandboxSettings.systemPaths;
+              system = p.systemPaths;
               inherit (sandboxSettings) projectReadOnly projectFixedDirs;
               inherit projectStore projectState;
               removeEmptyDirs = lib.getExe removeEmptyDirs;
@@ -714,7 +718,7 @@ let
               domains = p.agentDomains;
               fixed = p.fixedPaths;
               fixedDirs = p.installs;
-              inherit openNetwork updateMode nixDaemon;
+              inherit openNetwork updateMode nixDaemon systemMode;
               daemonMode = isMcpDaemon;
             }
             // lib.optionalAttrs homeMode { home.hidden = p.hidden; }
@@ -918,6 +922,7 @@ let
         openNetwork = m.network == "open";
         homeMode = m.files == "home";
         nixDaemon = m.nix;
+        systemMode = m.system;
         hostCommands = lib.optionalAttrs m.system cfg.systemCommands // cfg.sshCommands m.ssh;
         sshHosts = m.ssh;
 

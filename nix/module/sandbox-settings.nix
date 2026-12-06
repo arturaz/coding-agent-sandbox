@@ -69,6 +69,10 @@ in
     "/run/current-system"
   ];
 
+  # Linux: extra system directories that a mode with `system = true` reads (modes.nix).
+  # The sandbox runs as the user, so files readable only by root stay unreadable.
+  systemModePaths = [ "/var/log" ];
+
   # The paths of the user's home that all agents read: the default of
   # `programs.agent-sandbox.readOnly` (sandbox.nix).
   readOnly = [

@@ -37,8 +37,8 @@ The commands of each agent:
   - `nix`: the sandbox, and the Nix daemon: `nix build`, `nix develop`,
     `nix flake check` (see [The Nix daemon](#the-nix-daemon)).
   - `system`: the sandbox, and the agent can also see the system: `systemctl status`,
-    `journalctl`, `ps` and other commands that only show (see
-    [The system](#the-system)).
+    `journalctl`, `ps` and other commands that only show. On Linux, it also reads
+    `/var/log` (see [The system](#the-system)).
   - `home`: the agent reads all of your home, except credentials, and sees the system
     as in `system`. It changes nothing, and reaches only its own API (see
     [Your home](#your-home)).
@@ -599,6 +599,11 @@ command in the sandbox sends its arguments to `agent-host-command`
 command only if the command's rule in `host-commands.nix` allows the arguments, and
 sends back the output and the exit status. Exit status 126 means that it refused the
 command, and the output says why.
+
+On Linux, a mode with `system = true` also mounts `/var/log` read-only
+(`systemModePaths` in `nix/module/sandbox-settings.nix`). The sandbox runs as your
+user, so files readable only by root stay unreadable. Normal `sandbox` mode hides
+`/var/log`.
 
 The rules use allowlists so the agent sees the system, but does not change it:
 

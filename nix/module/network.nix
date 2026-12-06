@@ -226,8 +226,9 @@ in
       (`programs.agent-sandbox.agents.<n>.domains`) and `openNetwork`. With `home` (the `-home`
       commands), the agent reads the user's home, except the paths in `home.hidden`,
       and reaches only `domains`. With `updateMode` (the install sandbox), it also
-      reaches only `domains`. With `nixDaemon`, it connects to the Nix daemon. On
-      macOS, the agent cannot change the files in `fixed`
+      reaches only `domains`. With `nixDaemon`, it connects to the Nix daemon. With
+      `systemMode`, it also reads `systemModePaths` on Linux. On macOS, the agent
+      cannot change the files in `fixed`
       and the directories in `fixedDirs` (relative to the agents' home,
       `agents.<n>.fixedFiles`, `installs`). On Linux, bubblewrap keeps them read-only.
     '';
@@ -242,6 +243,7 @@ in
         fixedDirs ? [ ],
         updateMode ? false,
         nixDaemon ? false,
+        systemMode ? false,
         daemonMode ? false,
       }:
       let
@@ -304,7 +306,11 @@ in
             ] ++ lib.optional daemonMode cfg.forwardedPortsDir;
 
             # bubblewrap shows the user's home read-only.
-            read = sandboxSettings.systemPaths ++ [ "/proc" ] ++ lib.optional homeMode "~";
+            read =
+              sandboxSettings.systemPaths
+              ++ lib.optionals systemMode sandboxSettings.systemModePaths
+              ++ [ "/proc" ]
+              ++ lib.optional homeMode "~";
 
             # The agent connects to the sockets of the forwarded ports (`forwardPorts`).
             unix_socket_dir = [ cfg.forwardedPortsDir ];
