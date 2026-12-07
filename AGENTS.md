@@ -92,7 +92,9 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
 - Expected failures are values: `ScriptT[A]` (`EitherT[IO, ScriptError, A]`,
   `scala/lib/Script.scala`: `fail`, `orFail`, `exit`, `.reported`, `.failMessage`,
   ...). A thrown exception is a bug. Write in direct style, `async[ScriptT] { ... }`
-  with `.await` (outside `agentsandbox.lib`, this needs `import agentsandbox.lib.given`).
+  with `.await`. A file needs `import _root_.cps.*` and `import
+  _root_.cps.monads.catsEffect.given`, and outside `agentsandbox.lib` also `import
+  agentsandbox.lib.given`.
   Where the macro cannot do it, use an `EitherT` for-comprehension. Never `async` over
   an `Iterator` (`.toVector` first).
 - Messages are `msg"..."` (ending with a period). Rendering is a `Show`: `show"..."`,
@@ -124,4 +126,8 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   Look for causes such as QEMU without KVM (TCG) or a slow command in a loop. Do not
   wait passively.
 - `scala-cli compile .`: the program.
+- A build that compiles `scala/` together with other sources (the build of an editor
+  in a repository that contains this one) can pass when the program alone fails: the
+  other files give imports and types. `nix build .#agent-sandbox` (also in `nix flake
+  check`) compiles `scala/` alone. Run it before you say that a Scala change compiles.
 - `nix build .#default`: the commands with the default settings.
