@@ -183,6 +183,10 @@ and each person imports it:
     # A TCP server (a database): the agent connects to 127.0.0.1:5432.
     tcp."db.example.com:5432" = { };
 
+    # A private flake input (`git+ssh://`): with `--nix`, git in the sandbox fetches it
+    # through ssh outside the sandbox. It cannot push.
+    gitReadOnlyRepos."github.com/team/private-input.git" = { };
+
     # A shared sandboxed HTTP MCP server: agents connect with `agent-mcp metals`.
     sharedMcp.metals.command = [
       "sh"

@@ -302,6 +302,29 @@ with subtest("a mode with ssh runs a command on its host, but ssh gets no option
     shell_help = machine.succeed(as_alice("agent-shell --help"))
     assert "claude" in shell_help and "--mode" in shell_help, f"no agent views in agent-shell help: {shell_help}"
 
+with subtest("git in a session with --nix fetches a listed repository over ssh, but does not push"):
+    # Uses the key, known_hosts and XDG_RUNTIME_DIR of the subtest of ssh.
+    machine.succeed(as_alice(
+        "mkdir -p ~/repos && git init -q --bare ~/repos/listed.git && git init -q --bare ~/repos/other.git"
+        " && git init -q /tmp/git-src && cd /tmp/git-src && echo listed > file && git add file"
+        " && git -c user.name=a -c user.email=a@example.com commit -qm listed"
+        " && git push -q ~/repos/listed.git HEAD:main && git push -q ~/repos/other.git HEAD:main"
+    ))
+    url = "ssh://alice@localhost/home/alice/repos"
+    clone = f"cd $(mktemp -d) && git clone -q {url}/listed.git listed"
+    out = machine.succeed(shell(f"{clone} && cat listed/file", flags="--nix"))
+    assert "listed" in out, f"no file in the clone: {out}"
+    # Another repository, and a push.
+    status, out = machine.execute(shell(f"cd $(mktemp -d) && git clone -q {url}/other.git other 2>&1", flags="--nix"))
+    assert status != 0 and "gitReadOnlyRepos" in out, f"an unlisted repository was not refused: {status} {out}"
+    push = " && cd listed && git -c user.name=a -c user.email=a@example.com commit -qm changed --allow-empty && git push -q origin HEAD:main 2>&1"
+    status, out = machine.execute(shell(clone + push, flags="--nix"))
+    assert status != 0 and "git-receive-pack" in out, f"a push was not refused: {status} {out}"
+    machine.succeed(as_alice("test $(git -C ~/repos/listed.git rev-list --count main) = 1"))
+    # Without --nix, git has no way to the server.
+    machine.fail(shell("printenv GIT_SSH_COMMAND"))
+    machine.fail(shell(f"{clone}"))
+
 with subtest("a domain that is not listed asks the dialog, but not in the home mode"):
     def curl_status(url: str, *args: str) -> str:
         """A curl that prints the proxy's answer to CONNECT and the HTTP status."""

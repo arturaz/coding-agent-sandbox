@@ -713,6 +713,42 @@ works with other modes too, for example `claude-mode --system --nix`, but not wi
 the home mode or with `--offline`: they send data only to the agent's API, and a
 build sends data anywhere.
 
+### Private git repositories over ssh
+
+A flake input `git+ssh://` (or `git@host:path`) needs ssh, a key and port 22. The
+agent gets none of them. `programs.agent-sandbox.gitReadOnlyRepos` lists the
+repositories that git in the sandbox can fetch, by `<host>/<path>`
+(`nix/module/git-ssh.nix`):
+
+```nix
+programs.agent-sandbox.gitReadOnlyRepos."github.com/owner/repo.git" = { };
+```
+
+Only a session with the Nix daemon (`nix`, the flag `--nix`) gets them. Then
+`nix eval` and `nix flake check` fetch these inputs. It works so:
+
+1. git in the sandbox runs `agent-git-ssh` as its ssh (`GIT_SSH_COMMAND`, with
+   `GIT_SSH_VARIANT=ssh`). It sends git's arguments to the socket `git-ssh.sock` in
+   `$AGENT_SANDBOX_SOCKETS`.
+2. Outside the sandbox, `agent-git-ssh-host` parses them. It refuses each ssh option
+   other than `-p`, `-4`, `-6` and `-o SendEnv=GIT_PROTOCOL`. It refuses each command
+   other than `git-upload-pack '<path>'` of a listed repository, with the user and the
+   port of its settings. Thus the agent cannot push (`git-receive-pack`), run a
+   command on the server, or run `ProxyCommand` on your machine.
+3. Then it runs ssh with `BatchMode`, `StrictHostKeyChecking`, and no forwarding or
+   local command. The connection on the socket becomes ssh's input and output, in
+   both directions. ssh writes its messages to `git-ssh.log` in the state directory
+   (`programs.agent-sandbox.stateDir`), never into git's data. The log also has each
+   refused request.
+
+Without `identityFile`, ssh uses your ssh settings and your ssh agent, as your own git
+does. With `identityFile`, ssh uses only that key (`-F none`). Give it a key that
+reads only these repositories, for example a deploy key. The key must be in a path of
+`homeHidden`.
+
+An agent with these repositories can read them, and can send data to their server in
+the requests of a fetch. Thus list only repositories on a server that you trust.
+
 ## Flags
 
 The flags `--nix`, `--offline`, `--open`, `--read-only` and `--system` of

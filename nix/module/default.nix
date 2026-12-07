@@ -27,6 +27,8 @@
 # - presets.nix: sets of domains that teams turn on or off.
 # - approvals.nix: a dialog for a request to a domain that is not listed.
 # - shared-mcp.nix: shared sandboxed HTTP MCP servers (`agent-mcp`).
+# - git-ssh.nix: git in a session with `nix` fetches the listed repositories over ssh,
+#   read-only (`programs.agent-sandbox.gitReadOnlyRepos`).
 # - summarize.nix: `agent-summarize`, which asks the agents in a set order for a
 #   summary of a text.
 # - lib.nix: the access to a domain (all requests, or only some).
@@ -75,6 +77,7 @@ in
     ./presets.nix
     ./approvals.nix
     ./shared-mcp.nix
+    ./git-ssh.nix
     ./summarize.nix
   ];
 

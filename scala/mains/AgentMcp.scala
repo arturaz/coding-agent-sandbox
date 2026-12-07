@@ -258,18 +258,9 @@ object Host:
   val command: Command[Unit] =
     Service.configCommand(name, Help("Manage shared sandboxed MCP servers for coding agents."))
 
-  private def readLine: IO[Option[String]] = IO.blocking {
-    val buf = new java.lang.StringBuilder()
-    @scala.annotation.tailrec
-    def loop(): Option[String] =
-      val b = System.in.read()
-      if b == -1 then if buf.length() == 0 then None else Some(buf.toString)
-      else if b == '\n' then Some(buf.toString)
-      else
-        buf.append(b.toChar)
-        loop()
-    loop()
-  }
+  // A line of the request: an action, or the name of a server.
+  private def readLine: IO[Option[String]] =
+    UnixSocket.readLine(FileDescriptor.stdin, Bytes(4096)).map(_.map(_.unwrap))
 
   private def writeLine(line: String): IO[Unit] = IO.blocking {
     System.out.write((line + "\n").getBytes("UTF-8"))
@@ -323,8 +314,6 @@ object Host:
 /** Client command (`agent-mcp <server>`), run by coding agents' MCP configs. */
 object Main:
   val name: CommandName = CommandName("agent-mcp")
-
-  val socketsVar: EnvVar = EnvVar("AGENT_SANDBOX_SOCKETS")
 
   val command: Command[McpAction] =
     val connect = Opts.flag("connect", "Relay one connection to the host MCP supervisor (internal).").orFalse
@@ -391,11 +380,11 @@ object Main:
     action match
       case McpAction.Connect(server) =>
         failUnless(config.servers.contains(server))(msg"unknown shared MCP server: ${server.unwrap}.").await
-        val socketsDir = IO(sys.env.get(socketsVar.unwrap).filter(_.nonEmpty)).liftToScript.await
-          .toRight(msg"${socketsVar.unwrap} is not set.")
+        val socketsDir = UnixSocket.sandboxSockets.liftToScript.await
+          .toRight(msg"${UnixSocket.sandboxSocketsVar} is not set.")
           .orFail
           .await
-        val hostSocket = UnixSocketPath.parse(os.Path(socketsDir) / config.socket).orFail.await
+        val hostSocket = UnixSocketPath.parse(socketsDir / config.socket).orFail.await
         val fd = UnixSocket
           .connect(hostSocket)
           .liftToScript
@@ -427,10 +416,10 @@ object Main:
         val cwd = IO(os.pwd).liftToScript.await
         val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
         val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
-        val socketsDirOpt = IO(sys.env.get(socketsVar.unwrap).filter(_.nonEmpty)).liftToScript.await
+        val socketsDirOpt = UnixSocket.sandboxSockets.liftToScript.await
         val status = socketsDirOpt match
           case Some(socketsDir) =>
-            val hostSocket = os.Path(socketsDir) / config.socket
+            val hostSocket = socketsDir / config.socket
             val self = IO(sys.env.get("SCRIPTS_COMMAND").filter(_.nonEmpty))
               .liftToScript
               .await

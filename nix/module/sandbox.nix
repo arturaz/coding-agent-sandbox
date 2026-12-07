@@ -530,7 +530,11 @@ let
 
       # In groups, as `readOnly`.
       other = {
-        a-nix = lib.optional nixDaemon "the Nix daemon (nix build), which builds and downloads outside the sandbox";
+        a-nix =
+          lib.optional nixDaemon "the Nix daemon (nix build), which builds and downloads outside the sandbox"
+          ++
+            lib.optional (nixDaemon && cfg.gitReadOnlyRepos != { })
+              "git fetches over ssh, outside the sandbox: ${lib.concatStringsSep ", " (lib.attrNames cfg.gitReadOnlyRepos)} (programs.agent-sandbox.gitReadOnlyRepos)";
 
         b-approval = lib.optional (
           cfg.approvals.enable && !apiNetwork && !openNetwork
@@ -598,6 +602,11 @@ let
       p = parts args;
       inherit (p) hostCommands;
       isMcpDaemon = mcpDaemonSocket != null;
+
+      # git fetches the repositories of `gitReadOnlyRepos` over ssh (git-ssh.nix). Only
+      # with the Nix daemon: it is for the flake inputs that Nix fetches.
+      withGitSsh = nixDaemon && cfg.gitReadOnlyRepos != { } && !updateMode && !isMcpDaemon;
+
       protectedDirs = lib.unique [
         cfg.stateDir
         cfg.home
@@ -698,6 +707,7 @@ let
       # `AGENT_SANDBOX_MODE`): they depend on the flags.
       setEnv =
         sandboxSettings.setEnv sandboxHome homeMode
+        // lib.optionalAttrs withGitSsh cfg.gitSsh.env
         // modeEnv {
           mode = null;
           inherit profile;
@@ -903,6 +913,15 @@ let
           };
 
       daemonSocket = mcpDaemonSocket;
+
+      gitSsh =
+        if withGitSsh then
+          {
+            receiver = lib.getExe cfg.gitSsh.receiver;
+            inherit (cfg.gitSsh) socket answerWait;
+          }
+        else
+          null;
 
       # Shared sandboxed MCP servers (shared-mcp.nix). Not with `apiNetwork`: a server
       # reaches its own domains. Not in the install sandbox, or a daemon sandbox

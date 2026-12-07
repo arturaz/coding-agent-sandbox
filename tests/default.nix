@@ -1,7 +1,8 @@
 # The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
 # settings, the flags of the default modes and the parts of their settings, settings
-# that must fail, and on Linux a VM that runs the sandbox
-# (vm.nix) and one of nono's patch fallback-route.patch (nono-fallback.nix).
+# that must fail, git over ssh through agent-git-ssh (git-ssh.nix), and on Linux a VM
+# that runs the sandbox (vm.nix) and one of nono's patch fallback-route.patch
+# (nono-fallback.nix).
 {
   pkgs,
   home-manager,
@@ -13,14 +14,15 @@ let
   inherit (pkgs.stdenv.hostPlatform) isLinux system;
   access = self.lib.access;
 
-  # The settings of a team: other domains, a TCP server, a path to read and one to
-  # hide, modes of its own (one with ssh), a flag of its own, the images of the
+  # The settings of a team: other domains, a TCP server, a git repository over ssh, a
+  # path to read and one to hide, modes of its own (one with ssh), a flag of its own, the images of the
   # clipboard, and only Claude Code.
   team = {
     programs.agent-sandbox = {
       presets.nixCache = false;
       domains."gitlab.example.com" = access.readOnly;
       tcp."db.example.com:5432" = { };
+      gitReadOnlyRepos."gitlab.example.com/team/flake-input.git" = { };
       readOnly = [ "~/.config/team-tool" ];
       homeHidden = [ ".config/team-secrets" ];
       enabledAgents = [ "claude" ];
@@ -395,6 +397,14 @@ let
       };
     };
 
+    "a git repository that is not <host>/<path>" = withAllAgents {
+      programs.agent-sandbox.gitReadOnlyRepos."example.com/owner/../repo.git" = { };
+    };
+
+    "a git repository's key that the home mode shows" = withAllAgents {
+      programs.agent-sandbox.gitReadOnlyRepos."example.com/owner/repo.git".identityFile = "~/keys/repo";
+    };
+
     "a summarizer two times" = withAllAgents {
       programs.agent-sandbox.summarize.order = [
         { agent = "claude"; }
@@ -456,10 +466,9 @@ let
     ) defaults.modeFlags.modes
   );
 
-  # Each flag and pair of flags of each mode whose merged parts are not the settings of
-  # the mode with them (`partsMismatches` in nix/module/sandbox.nix), with the default
-  # settings and with the team's.
-  mismatchesOf =
+  # The settings (`programs.agent-sandbox`) of the module with `modules` and the
+  # flake's packages.
+  configOf =
     modules:
     (lib.evalModules {
       modules = [
@@ -473,9 +482,12 @@ let
         }
       ]
       ++ modules;
-    }).config.programs.agent-sandbox.partsMismatches;
+    }).config.programs.agent-sandbox;
 
-  mismatches = mismatchesOf (withAllAgents { }) ++ mismatchesOf [ team ];
+  # Each flag and pair of flags of each mode whose merged parts are not the settings of
+  # the mode with them (`partsMismatches` in nix/module/sandbox.nix), with the default
+  # settings and with the team's.
+  mismatches = (configOf (withAllAgents { })).partsMismatches ++ (configOf [ team ]).partsMismatches;
 
   # Those of `wrong` that evaluate: none must.
   accepted = lib.filterAttrs (
@@ -546,6 +558,11 @@ in
               (pkgs.runCommand "mode-flags" { } "touch $out")
           )
       );
+
+  git-ssh = import ./git-ssh.nix {
+    inherit pkgs;
+    configOf = module: configOf (withAllAgents module);
+  };
 
   wrong-settings-fail =
     lib.throwIf (accepted != { })

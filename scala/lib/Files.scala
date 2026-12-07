@@ -10,7 +10,15 @@ import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
 
 /** A POSIX file descriptor. */
-object FileDescriptor extends IntNewtype
+object FileDescriptor extends IntNewtype:
+  /** The program's input. */
+  val stdin: FileDescriptor = FileDescriptor(0)
+
+  /** The program's output. */
+  val stdout: FileDescriptor = FileDescriptor(1)
+
+  /** The program's error output. */
+  val stderr: FileDescriptor = FileDescriptor(2)
 type FileDescriptor = FileDescriptor.Type
 
 @extern

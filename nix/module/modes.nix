@@ -299,7 +299,7 @@ let
     let
       at = "programs.agent-sandbox.modes.${name}";
 
-      hidden = key: lib.any (h: lib.hasPrefix "~/${h}/" key) cfg.homeHidden;
+      hidden = homePaths.isHidden cfg.homeHidden;
     in
     lib.optional (!isName name) "${at}: the name of a mode must match ${namePattern}."
     ++ lib.optional (

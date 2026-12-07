@@ -534,6 +534,22 @@ final case class Install(sandbox: os.Path, installed: os.RelPath, versions: Bool
   */
 final case class SharedMcp(receiver: os.Path, bin: os.Path, socket: os.RelPath) derives upickle.default.Reader
 
+/** Lets git in the sandbox fetch the repositories of
+  * `programs.agent-sandbox.gitReadOnlyRepos` over ssh (nix/module/git-ssh.nix). It works
+  * as `SharedMcp` does: socat listens on a socket and runs `receiver` for each
+  * connection. git's `GIT_SSH_COMMAND` (`agent-git-ssh`, in `setEnv`) sends its request
+  * to the socket.
+  *
+  * @param receiver
+  *   agent-git-ssh-host, which runs ssh with only git-upload-pack of a listed repository.
+  * @param socket
+  *   The socket's name in `$AGENT_SANDBOX_SOCKETS`.
+  * @param answerWait
+  *   How long socat waits for the rest of the data from the server after git closed its
+  *   input.
+  */
+final case class GitSsh(receiver: os.Path, socket: os.RelPath, answerWait: Seconds) derives upickle.default.Reader
+
 /** Asks the user about access to a directory outside the project (agent-dir-approve).
   *
   * @param receiver
@@ -616,6 +632,8 @@ final case class Config(
     daemonSocket: Option[os.RelPath],
     /** None: no shared MCP servers are configured or available in this mode. */
     sharedMcp: Option[SharedMcp],
+    /** None: git fetches no repository over ssh (no `gitReadOnlyRepos`, or no `nix`). */
+    gitSsh: Option[GitSsh],
     /** Runs in the sandbox before the agent, and gives the Java programs the agent's
       * home and nono's proxy (nix/module/inside/java-network.sh).
       */
@@ -732,11 +750,6 @@ object Started:
 
 object Main:
   val name: CommandName = CommandName("agent-sandbox")
-
-  /** The variable that gives the agent the directory with the sockets of `Opener`,
-    * `HostCommands` and `Clipboard`.
-    */
-  val socketsVar: EnvVar = EnvVar("AGENT_SANDBOX_SOCKETS")
 
   val command: Command[CliArgs] =
     Service.argsCommand(name, Help("Run a coding agent in a sandbox, with only the project and its own home."))
@@ -1143,7 +1156,7 @@ object Main:
       )
     // The sockets of the session, each at its name in `socketDir`.
     val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket) ++
-      config.sharedMcp.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
+      config.sharedMcp.map(_.socket) ++ config.gitSsh.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1207,7 +1220,7 @@ object Main:
     ) |+| hide(b.hidden ++ s.extraHidden)
 
     val runtimeDir = IO(sys.env.get("XDG_RUNTIME_DIR").filter(_.nonEmpty)).await
-    val env = Env(s.env.unwrap + (socketsVar.unwrap -> b.socketDir.toString))
+    val env = Env(s.env.unwrap + (UnixSocket.sandboxSocketsVar.unwrap -> b.socketDir.toString))
     // Outside the sandbox: removes the directories that the sandbox made, when they
     // are still empty after the sandbox stops.
     val removeMadeDirs =
@@ -1288,7 +1301,7 @@ object Main:
     val env = Env(
       s.env.unwrap ++
         Map("HOME" -> config.sandboxHome.toString, "TMPDIR" -> b.tmp.toString) ++
-        effectiveSocketDir.map(dir => socketsVar.unwrap -> dir.toString) ++
+        effectiveSocketDir.map(dir => UnixSocket.sandboxSocketsVar.unwrap -> dir.toString) ++
         nonoStateEnv(config.nono).unwrap
     )
     val agent =
@@ -1740,6 +1753,12 @@ object Main:
       clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
     def sharedMcpOutside(next: Vector[CliWord]): Vector[CliWord] =
       sharedMcp.fold(next)(m => listen(socketDir.map(_ / m.socket), m.receiver, Seconds(10), next, includeStderr = false))
+    // Without `stderr`: the connection carries only git's data. ssh writes its messages
+    // to its log.
+    def gitSshOutside(next: Vector[CliWord]): Vector[CliWord] =
+      config.gitSsh.fold(next)(g =>
+        listen(socketDir.map(_ / g.socket), g.receiver, g.answerWait, next, includeStderr = false)
+      )
     def dirApprovalOutside(next: Vector[CliWord]): Vector[CliWord] =
       dirApproval.fold(next)(d => listen(socketDir.map(_ / d.socket), d.receiver, d.answerWait, next))
     def approvalOutside(next: Vector[CliWord]): Vector[CliWord] =
@@ -1804,7 +1823,7 @@ object Main:
         case b: Backend.Seatbelt => seatbelt(session, b)
       sandboxIo.map(sandbox =>
         CommandWords(
-          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(dirApprovalOutside(approvalOutside(sandbox))))))
+          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox)))))))
             .map(_.unwrap)
         )
       )

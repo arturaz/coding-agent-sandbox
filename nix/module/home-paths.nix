@@ -21,4 +21,8 @@ in
 
   # The path relative to the home.
   relative = path: lib.removePrefix "~/" path;
+
+  # Whether `path` is in one of the paths `homeHidden` (relative to the home), which
+  # the home mode does not show.
+  isHidden = homeHidden: path: lib.any (h: lib.hasPrefix "~/${h}/" path) homeHidden;
 }
