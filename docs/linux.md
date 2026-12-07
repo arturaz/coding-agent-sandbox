@@ -3,7 +3,7 @@
 On Linux, the sandbox is bubblewrap, with nono inside it (see
 [agent-sandbox.md](agent-sandbox.md)). It works on any Linux system with Nix: the
 sandbox shows the system's directories that exist (`systemPaths` in
-`nix/module/sandbox-settings.nix`), and the system mode finds `systemctl` and
+`nix/module/sandbox-settings.nix`), and a mode with `--system` finds `systemctl` and
 `journalctl` where the system keeps them.
 
 ## What the kernel must allow

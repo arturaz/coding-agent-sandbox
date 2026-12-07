@@ -20,7 +20,7 @@
 //   D-Bus, the ssh agent or the display, so it cannot start a program outside the
 //   sandbox through them.
 // - only the network that nono's profile (`nono.profile`) allows. With `network`
-//   Listed, only the listed domains. With Open (the open-network mode),
+//   Listed, only the listed domains. With Open (a mode with `--open`),
 //   all of the network. See `Network`.
 // - the TCP ports in `forwarding` on the host's loopback (VS Code's port for Claude
 //   Code's /ide), and its TCP servers (`tcp`), each on a port of its own loopback. See
@@ -29,7 +29,7 @@
 // - on Linux, no new user namespaces and no input into the terminal (a seccomp filter,
 //   `Backend.Bubblewrap.seccomp`).
 // - with `hostCommands`, a way to run the commands of a list outside the sandbox (the
-//   system mode: systemctl, journalctl, ps, ...). See `HostCommands`.
+//   flag `--system`: systemctl, journalctl, ps, ...). See `HostCommands`.
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
@@ -64,8 +64,9 @@ type EnvPattern = EnvPattern.Type
   * directory `state`, which the agent cannot read or write.
   *
   * @param profile
-  *   nono's profile, with `~` for the user's home (`Json.inHome`). nono expands its own
-  *   `$HOME`, but on Linux nono has a home of its own (`Main.bubblewrap`).
+  *   nono's profile (nix/module/network.nix), with the user's home in place of `~`
+  *   (`Json.inHome`). nono expands its own `$HOME`, but on Linux nono has a home of
+  *   its own (`Main.bubblewrap`).
   * @param profiles
   *   The directory outside the sandbox where agent-sandbox writes `profile` with the
   *   user's home in place of `~` (`Main.profileInHome`).
@@ -76,7 +77,7 @@ type EnvPattern = EnvPattern.Type
   *   that are older than this. agent-sandbox also removes the profiles in `profiles`
   *   that no start wrote in this time.
   */
-final case class Nono(program: os.Path, profile: os.Path, profiles: os.Path, state: os.Path, keepDays: Days)
+final case class Nono(program: os.Path, profile: ujson.Value, profiles: os.Path, state: os.Path, keepDays: Days)
     derives upickle.default.Reader
 
 /** Which network the agent reaches. The profile (nix/module/network.nix) says
@@ -116,8 +117,14 @@ object Forward:
 
 /** What the agent can see of the user's files. */
 enum Access derives upickle.default.Reader:
-  /** The project, read-write. The home of the agents is at the user's home. */
-  case Project
+  /** The project. The home of the agents is at the user's home.
+    *
+    * @param write
+    *   Whether the agent changes the project (`files = "project-read-only"` in
+    *   modes.nix: read-only). The agents' home and the extra directories do not
+    *   depend on it.
+    */
+  case Project(write: DirAccess)
 
   /** The user's home, read-only, at its own path (the home mode), and
     * no project. The home of the agents is at its own path (`Config.sandboxHome`), and
@@ -173,7 +180,7 @@ final case class Forwarding(socat: os.Path, shell: os.Path, portVars: Vector[Env
 final case class Opener(receiver: os.Path, bin: os.Path, socket: os.RelPath) derives upickle.default.Reader
 
 /** Runs the commands of a list outside the sandbox, for the agent (agent-host-command):
-  * with `<agent>-mode system`, systemctl, journalctl, ps and the others that only show the
+  * with `<agent>-mode --system`, systemctl, journalctl, ps and the others that only show the
   * system. It works as `Opener` does: socat listens on a socket and runs `receiver` for
   * each connection. `bin`, first in the agent's `PATH`, has a command for each name of
   * the list, which sends its arguments to the socket and shows the answer.
@@ -668,6 +675,61 @@ final case class ResolvedExtraDirs(
     onceFile: Option[os.Path]
 )
 
+/** The settings that nix/module/sandbox.nix writes: the settings of a mode (`Config`),
+  * in parts for the flags that it takes.
+  *
+  * @param name
+  *   The command of the mode without flags (`claude`, `claude-home`).
+  * @param command
+  *   The command of the agent (`claude`, `agent-shell-claude`), for the names of the
+  *   variants (`ModeVariant.command`).
+  * @param flags
+  *   The flags of the mode. None: the sandbox takes no flags (the install sandbox, the
+  *   sandbox of a shared MCP server).
+  */
+final case class SandboxSettings(name: CommandName, command: CommandName, flags: Option[ModeFlags], settings: SettingsParts)
+    derives upickle.default.Reader
+
+/** The sandbox of this start: the settings of the variant of the mode with the flags of
+  * `AGENT_SANDBOX_FLAGS` (agent-mode gives them).
+  *
+  * @param profileName
+  *   The name of nono's profile of the session (`Main.profileFile`).
+  */
+final case class Started(config: Config, profileName: os.RelPath)
+
+object Started:
+
+  /** The name of the sandbox, for the prompt of the shell (`shellRc` in sandbox.nix). */
+  val nameVar: EnvVar = EnvVar("AGENT_SANDBOX_NAME")
+
+  /** The variant of the mode, for the status line of the agents (agents.nix). */
+  val modeVar: EnvVar = EnvVar("AGENT_SANDBOX_MODE")
+
+  /** The sandbox with the settings in `file`. */
+  def read(file: os.Path): ScriptT[Started] = async[ScriptT] {
+    val wanted = ModeFlagsEnv.take.await
+    val settings = Service.readUserConfig[SandboxSettings](file).await
+    val variant = settings.flags match
+      case None =>
+        failUnless(wanted.isEmpty)(msg"${settings.name} takes no flags.").await
+        None
+
+      case Some(f) => Some(f.variant(wanted).orFail.await)
+    val name = variant.fold(settings.name)(_.command(settings.name, settings.command))
+    val json = settings.settings.settingsOf(variant.fold(Vector.empty)(_.values)).orFail.await
+    val env = Vector(nameVar.unwrap -> ujson.Str(name.unwrap)) ++
+      variant.map(v => modeVar.unwrap -> ujson.Str(v.name.unwrap))
+    val own = ujson.Obj("name" -> ujson.Str(name.unwrap), "setEnv" -> ujson.Obj.from(env))
+    val merged = Json.merge(json, own, JsonPath("")).orFail.await
+    val config = Either
+      .catchNonFatal(upickle.default.read[Config](merged))
+      .leftMap(e => msg"could not read the settings in $file: ${e.getMessage}.")
+      .orFail
+      .await
+    Started(config, os.RelPath(variant.fold(file.last)(v => show"${file.last.stripSuffix(".json")}-${v.name}.json")))
+  }
+
 object Main:
   val name: CommandName = CommandName("agent-sandbox")
 
@@ -835,23 +897,26 @@ object Main:
           ujson.Obj.from(fields.toVector.filterNot(_._1 == key) :+ (key -> ujson.Arr.from(own ++ rules.map(r => ujson.Str(r.unwrap)))))
 
         case other => other
-      val json = IO.blocking(withRules(Json.inHome(ujson.read(os.read(nono.profile)), home))).await
+      val json = withRules(Json.inHome(nono.profile, home))
       val text = approval.fold(json)(withApproval(json, _)).render()
       IO.blocking(os.makeDir.all(file / os.up, perms = "rwx------")).await
       Files.writeWhole(file, text).await
       file
     }
 
-  /** The path of nono's profile for a session: in `nono.profiles`, with the name of the
-    * profile in the store. Thus each Home Manager generation has its own file, and two
-    * sessions with the same `dir` write the same text into it. With an approval, the
-    * profile has the session's socket, thus it goes next to the socket.
+  /** The path of nono's profile for a session: in `nono.profiles`, with the name `name`.
+    * With an approval, the profile has the session's socket, thus it goes next to the
+    * socket.
     *
+    * @param name
+    *   The name of the settings in the store, and the variant of the mode
+    *   (`profileName`). Thus each Home Manager generation and variant has its own
+    *   file, and two sessions with the same `dir` write the same text into it.
     * @param dir
     *   Empty, or the project's own directory when the profile has the project's rules.
     */
-  def profileFile(nono: Nono, dir: os.RelPath, approvalSocket: Option[os.Path]): os.Path =
-    approvalSocket.fold(nono.profiles / dir / nono.profile.last)(_ / os.up / "profile.json")
+  def profileFile(nono: Nono, name: os.RelPath, dir: os.RelPath, approvalSocket: Option[os.Path]): os.Path =
+    approvalSocket.fold(nono.profiles / dir / name)(_ / os.up / "profile.json")
 
   /** `profile` with agent-approve as nono's approval backend for the network
     * (`Approval`): a request to a domain that is not listed asks it. A domain of
@@ -956,8 +1021,12 @@ object Main:
         case DirAccess.ReadWrite => "--allow"
       CliWord.of(flag, d.path.unwrap)
     }
+    // On macOS, only nono keeps a read-only project read-only.
+    val projectFlag = s.config.access match
+      case Access.Project(DirAccess.ReadOnly)                                => "--read"
+      case Access.Project(DirAccess.ReadWrite) | Access.Home | Access.Update => "--allow"
     CliWord.of(s.config.nono.program, "run", "--silent", "--name", s.config.name.unwrap, "--profile", profile) ++
-      options ++ s.project.toVector.flatMap(p => CliWord.of("--allow", p)) ++ extra ++ CliWord.of("--") ++ next
+      options ++ s.project.toVector.flatMap(p => CliWord.of(projectFlag, p)) ++ extra ++ CliWord.of("--") ++ next
 
   /** bwrap's arguments that show each of `paths` that exists as empty (see
     * `Backend.Bubblewrap.hidden`).
@@ -1090,8 +1159,12 @@ object Main:
 
     // The user's files, and the agents' home.
     // The directories of `projectFixedDirs` that the sandbox made (including extra RW dirs).
+    // Not in a read-only project: the sandbox does not change it, and the agent cannot.
     val rwExtraDirs = s.extraDirs.collect { case VerifiedExtraDir(p, DirAccess.ReadWrite) => p.unwrap }
-    val madeDirs = (s.project.toVector ++ rwExtraDirs).traverse(makeProjectDirs(_, b.projectFixedDirs)).await.flatten
+    val rwProject = config.access match
+      case Access.Project(DirAccess.ReadWrite)                              => s.project.toVector
+      case Access.Project(DirAccess.ReadOnly) | Access.Home | Access.Update => Vector.empty
+    val madeDirs = (rwProject ++ rwExtraDirs).traverse(makeProjectDirs(_, b.projectFixedDirs)).await.flatten
     val extraMounts: Vector[CliWord] = s.extraDirs
       .flatTraverse { d =>
         val dir = d.path.unwrap
@@ -1106,15 +1179,21 @@ object Main:
       .await
     // Hidden last, in each case: also over /nix and inside granted extra directories.
     val files = ((config.access, s.project) match
-      case (Access.Project, Some(project)) =>
+      case (Access.Project(write), Some(project)) =>
+        // In a read-only project, the paths of `projectReadOnly` are read-only already.
+        val projectMounts = write match
+          case DirAccess.ReadWrite =>
+            IO.pure(CliWord.of("--bind", project, project)) |+|
+              mounts(CliWord("--ro-bind"), (b.projectReadOnly ++ b.projectFixedDirs).map(project / _))
+
+          case DirAccess.ReadOnly => IO.pure(CliWord.of("--ro-bind", project, project))
         // `fixedMounts` before `readOnly`: a directory mounted over a path of
         // `readOnly` (~/.claude over ~/.claude/ide) would hide it.
         IO.pure(CliWord.of("--bind", config.sandboxHome, s.home) ++ fixedMounts(config, s.home)) |+|
           projectStateMounts(config, b, project, s.home) |+|
           IO.pure(extraMounts) |+|
           mounts(CliWord("--ro-bind"), config.readOnly) |+|
-          IO.pure(CliWord.of("--bind", project, project)) |+|
-          mounts(CliWord("--ro-bind"), (b.projectReadOnly ++ b.projectFixedDirs).map(project / _))
+          projectMounts
 
       // Only the agents' home, at the user's home.
       case (Access.Update, _) => IO.pure(CliWord.of("--bind", config.sandboxHome, s.home) ++ fixedMounts(config, s.home))
@@ -1484,7 +1563,7 @@ object Main:
       platform: HostPlatform
   ): ScriptT[ResolvedExtraDirs] =
     (config.access, project, config.dirAccess) match
-      case (Access.Project, Some(root), Some(da)) =>
+      case (Access.Project(_), Some(root), Some(da)) =>
         async[ScriptT] {
           val darwinTmpDir = IO(sys.env.get("TMPDIR").filter(_.startsWith("/")).map(os.Path(_))).liftToScript.await
           val protection = DirProtection(home, da.homeHidden, da.protectedDirs, config.readOnly, platform, darwinTmpDir)
@@ -1534,7 +1613,8 @@ object Main:
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
-    val config = Service.readUserConfig[Config](file).await
+    val started = Started.read(file).await
+    val config = started.config
     val prefix = SessionResume.takePrefix(config.name).liftToScript.await
     val interactive = SessionResume.isInteractive.liftToScript.await
     val home = IO(os.home).await
@@ -1548,7 +1628,7 @@ object Main:
 
       case _ => IO(os.pwd).await
     val project = config.access match
-      case Access.Project =>
+      case Access.Project(_) =>
         val root = VcsRoot.of(cwd).await.getOrElse(cwd)
         failUnless(!home.startsWith(root))(
           msg"The project would be $root, and the agent would see all of $home. Run it in the directory of a project."
@@ -1687,7 +1767,7 @@ object Main:
     val resolvedProfile = profileInHome(
       config.nono,
       home,
-      profileFile(config.nono, profileDir, approvalSocket),
+      profileFile(config.nono, started.profileName, profileDir, approvalSocket),
       projectRules,
       nonoApproval
     ).liftToScript.await
@@ -1735,7 +1815,7 @@ object Main:
     (config.resume, interactive) match
       case (Some(resumeSpec), true) =>
         val insideHome = (config.backend, config.access) match
-          case (_: Backend.Bubblewrap, Access.Project | Access.Update) => home
+          case (_: Backend.Bubblewrap, Access.Project(_) | Access.Update) => home
 
           case (_: Backend.Bubblewrap, Access.Home) => config.sandboxHome
 

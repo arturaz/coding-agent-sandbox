@@ -12,23 +12,40 @@ import com.monovore.decline.{Command, Opts}
 import agentsandbox.lib.*
 import agentsandbox.lib.given
 
-/** One mode of an agent's shell view.
+/** A mode of an agent's shell view.
   *
   * @param program
-  *   The sandboxed shell wrapper (`agent-sandbox` with `consumeOnce = false`).
+  *   The sandboxed shell wrapper (`agent-sandbox` with `consumeOnce = false`). It gets
+  *   the flags in `AGENT_SANDBOX_FLAGS`.
   * @param files
-  *   Whether the mode mounts the project or the user's home.
+  *   Whether the mode mounts the project or the user's home. A flag does not change
+  *   this: `--read-only` keeps the project.
   */
-final case class ShellMode(name: ModeName, program: os.Path, files: ModeFiles) derives upickle.default.Reader
+final case class ShellMode(name: ModeName, program: os.Path, files: ModeFiles, flags: ModeFlags)
+    derives upickle.default.Reader
 
 /** An agent or profile view that `agent-shell` can enter. */
 final case class ShellView(name: CommandName, modes: Vector[ShellMode]) derives upickle.default.Reader
 
-/** The settings nix/module/sandbox.nix writes. */
-final case class Config(views: Vector[ShellView]) derives upickle.default.Reader
+/** The settings nix/module/sandbox.nix writes.
+  *
+  * @param flags
+  *   The flags of the modes, with their help.
+  */
+final case class Config(views: Vector[ShellView], flags: Vector[FlagHelp]) derives upickle.default.Reader
 
-/** Parsed command-line arguments of `agent-shell`. */
-final case class Args(agent: CommandName, mode: ModeName, extraDirs: ExtraDirInputs, shellArgs: CliArgs)
+/** Parsed command-line arguments of `agent-shell`.
+  *
+  * @param flags
+  *   The flags for the mode (`--nix`, `--system`).
+  */
+final case class Args(
+    agent: CommandName,
+    mode: ModeName,
+    flags: Vector[FlagName],
+    extraDirs: ExtraDirInputs,
+    shellArgs: CliArgs
+)
 
 object Main:
   val name: CommandName = CommandName("agent-shell")
@@ -60,7 +77,9 @@ object Main:
           show"""Start a shell in the sandbox view of an agent ($names), without consuming one-shot grants.
                 |
                 |Give `--ro <dir>` or `--rw <dir>` before `--` to add read-only or read-write access to an extra directory for this shell. Give bash arguments after `--`, for example `agent-shell ${c.views.headOption.map(_.name.unwrap).getOrElse("<agent>")} -- -c 'ls -la'`. See docs/agent-sandbox.md.""".stripMargin
-    Command(name.unwrap, helpText)((agentArg, modeOpt, DirPolicy.extraDirOpts, shellArgs).mapN(Args.apply))
+    Command(name.unwrap, helpText)(
+      (agentArg, modeOpt, FlagHelp.opts(config.toVector.flatMap(_.flags)), DirPolicy.extraDirOpts, shellArgs).mapN(Args.apply)
+    )
 
   /** The command line for completion, with views and modes from the settings. */
   def spec(config: Option[Config]): CliSpec[Args] =
@@ -82,10 +101,11 @@ object Main:
       .toRight(msg"${args.agent} does not have mode ${args.mode}.")
       .orFail
       .await
+    val variant = mode.flags.variant(args.flags).orFail.await
 
     val readsHome = mode.files match
-      case ModeFiles.Home    => true
-      case ModeFiles.Project => false
+      case ModeFiles.Home                                => true
+      case ModeFiles.Project | ModeFiles.ProjectReadOnly => false
 
     failUnless(!args.extraDirs.nonEmpty || !readsHome)(
       msg"--ro and --rw cannot be used with mode ${args.mode} because it reads your home."
@@ -94,5 +114,6 @@ object Main:
     val home = IO(os.home).liftToScript.await
     val cwd = IO(os.pwd).liftToScript.await
     val env = DirPolicy.extraDirsEnv(args.extraDirs, home, cwd).await
-    Proc.exec(CommandWords(Vector(mode.program.toString) ++ args.shellArgs.unwrap), env = env).await
+    val flagsEnv = ModeFlagsEnv.env(variant.added)
+    Proc.exec(CommandWords(Vector(mode.program.toString) ++ args.shellArgs.unwrap), env = Env(env.unwrap ++ flagsEnv.unwrap)).await
   }

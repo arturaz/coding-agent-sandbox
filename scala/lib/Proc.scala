@@ -121,6 +121,17 @@ object Env extends Newtype.WithoutValidationOf[Map[String, String]]:
     /** A copy of `env` with `PATH` set to `path`. */
     def withPath(path: PathEnv): Env =
       Env(env.unwrap + ("PATH" -> path.show))
+
+  /** The value of `variable` in this process, which this then unsets: the processes that
+    * this one starts do not get it. None: it is not set.
+    */
+  def take(variable: EnvVar): IO[Option[String]] = IO {
+    val value = sys.env.get(variable.unwrap)
+    Zone.acquire { implicit z =>
+      val _ = stdlib.unsetenv(toCString(variable.unwrap))
+    }
+    value
+  }
 type Env = Env.Type
 
 /** Where a process's stderr goes when its stdout is read. */

@@ -255,7 +255,7 @@ in
     };
 
   # The domains of only one agent: its API, its login and its updates. Log in with
-  # `<agent>-mode open-network` (docs/agent-sandbox.md), thus here only the renewal of the
+  # `<agent>-mode --open` (docs/agent-sandbox.md), thus here only the renewal of the
   # login. An API takes the requests of the model, thus the agent can send data there
   # with a key of its own. Only the paths of the model's requests take POST: not the
   # paths that keep data for the key's owner to read later (files, batches).

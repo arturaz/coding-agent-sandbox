@@ -14,13 +14,15 @@ import cats.effect.std.Console
 import cats.syntax.all.*
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
-import com.monovore.decline.{Command, Opts}
+import com.monovore.decline.{Argument, Command, Opts}
 import java.util.concurrent.TimeoutException
 import agentsandbox.lib.*
 import agentsandbox.lib.given
 
-/** The command of a mode of an instance (`<name>-mode <mode>`). */
-final case class ModeCommand(name: ModeName, program: os.Path) derives upickle.default.Reader
+/** The command of a mode of an instance (`<name>-mode <mode>`). It gets the flags in
+  * `AGENT_SANDBOX_FLAGS`.
+  */
+final case class ModeCommand(name: ModeName, program: os.Path, flags: ModeFlags) derives upickle.default.Reader
 
 /** How an agent gets the prompt and the text, and how it gives its answer
   * (`agents.<name>.summarizeProtocol`).
@@ -75,18 +77,21 @@ final case class Instance(
   * @param profile
   *   None: the default profile, or the agent itself when it has no profiles.
   * @param mode
-  *   None: the instance's main command.
+  *   The mode, or a variant of it with flags (`sandbox+open`). None: the instance's
+  *   main command.
   */
-final case class Entry(agent: AgentName, profile: Option[ProfileName], mode: Option[ModeName])
+final case class Entry(agent: AgentName, profile: Option[ProfileName], mode: Option[VariantName])
     derives upickle.default.Reader
 
 /** A command to ask, as an [[Entry]] names it.
   *
   * @param name
-  *   The command as the user types it (`claude-work`, `claude-mode open-network`). The
+  *   The command as the user types it (`claude-work`, `claude-mode home`). The
   *   messages show it.
+  * @param env
+  *   The flags of the mode (`AGENT_SANDBOX_FLAGS`). Empty: no flags.
   */
-final case class Asked(name: CommandName, program: os.Path, args: Vector[CliWord], protocol: Protocol)
+final case class Asked(name: CommandName, program: os.Path, args: Vector[CliWord], protocol: Protocol, env: Env)
 
 /** The settings nix/module/summarize.nix writes.
   *
@@ -112,7 +117,7 @@ enum Pick:
     * @param agent
     *   None: the only agent of the settings.
     */
-  case One(agent: Option[AgentName], profile: Option[ProfileName], mode: Option[ModeName])
+  case One(agent: Option[AgentName], profile: Option[ProfileName], mode: Option[VariantName])
 
 final case class Args(pick: Pick, prompt: Prompt)
 
@@ -140,8 +145,10 @@ object Main:
       profileChoice(config).argument
     )
 
-    val mode = Opts.option[ModeName]("mode", "Ask it in this mode (default: its main command).")(using
-      modeChoice(config).argument
+    // A mode, or a variant of it with flags (`sandbox+open`). Completion offers the
+    // modes, by the metavar of `modeChoice`.
+    val mode = Opts.option[VariantName]("mode", "Ask it in this mode (default: its main command), or in a variant of it with flags: sandbox+open.")(using
+      Argument.from(modeChoice(config).metavar.unwrap)(VariantName(_).validNel)
     )
 
     val pick = (agent.orNone, profile.orNone, mode.orNone).mapN {
@@ -174,13 +181,18 @@ object Main:
 
     instance.toRight(msg"$what cannot summarize, or does not exist.").flatMap(i =>
       entry.mode match
-        case None => Right(Asked(i.command, i.main, i.args, i.protocol))
+        case None => Right(Asked(i.command, i.main, i.args, i.protocol, Env.empty))
 
-        case Some(mode) =>
+        case Some(variant) =>
+          val words = variant.words
           i.modes
-            .find(_.name == mode)
-            .map(m => Asked(CommandName(show"${i.command}-mode $mode"), m.program, i.args, i.protocol))
-            .toRight(msg"$what does not have the mode $mode.")
+            .find(_.name == words.mode)
+            .toRight(msg"$what does not have the mode ${words.mode}.")
+            .flatMap(m => m.flags.variant(words.flags).map(m -> _))
+            .map((m, v) =>
+              val typed = (Vector(show"${i.command}-mode", v.mode.show) ++ v.words.map(_.show)).mkString(" ")
+              Asked(CommandName(typed), m.program, i.args, i.protocol, ModeFlagsEnv.env(v.added))
+            )
     )
 
   /** The agents to ask. */
@@ -231,7 +243,7 @@ object Main:
           val proc = os.proc(asked.program.toString, "conversations", "clean", "--yes", id.unwrap)
 
           Proc
-            .status(proc, config.directory, stdout = Proc.devNull)
+            .status(proc, config.directory, stdout = Proc.devNull, env = asked.env)
             .timeout(config.timeout.duration)
             .attempt
             .flatMap {
@@ -272,7 +284,7 @@ object Main:
 
     Console[IO].errorln(show"Asking ${asked.name}...") *>
       Proc
-        .output(proc, config.directory, stdin = stdin)
+        .output(proc, config.directory, stdin = stdin, env = asked.env)
         .timeout(config.timeout.duration)
         .attempt
         .flatMap {

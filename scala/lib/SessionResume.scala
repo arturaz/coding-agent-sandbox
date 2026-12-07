@@ -5,7 +5,7 @@ package agentsandbox.lib
 import cats.Show
 import cats.effect.{IO, Resource}
 import cats.syntax.all.*
-import scala.scalanative.posix.{fcntl, stdlib, unistd}
+import scala.scalanative.posix.{fcntl, unistd}
 import scala.scalanative.posix.sys.stat
 import scala.scalanative.posix.sys.statOps.*
 import scala.scalanative.unsafe.*
@@ -70,9 +70,11 @@ object SessionResume:
   /** Environment variable passing the outer command prefix from `agent-mode` to the inner runner. */
   val prefixEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_RESUME_PREFIX")
 
-  /** The outer command words for `<agent>-mode <mode>` with any `--ro`/`--rw` flags. */
-  def modePrefix(agent: CommandName, mode: ModeName, extraDirs: ExtraDirInputs): Vector[CliWord] =
-    Vector(CliWord(show"$agent-mode"), CliWord(mode.show)) ++
+  /** The outer command words for `<agent>-mode <mode>` with the flags of `variant` and
+    * any `--ro`/`--rw` flags.
+    */
+  def modePrefix(agent: CommandName, variant: ModeVariant, extraDirs: ExtraDirInputs): Vector[CliWord] =
+    Vector(CliWord(show"$agent-mode"), CliWord(variant.mode.show)) ++ variant.words ++
       extraDirs.readOnly.flatMap(d => Vector(CliWord("--ro"), CliWord(d.unwrap))) ++
       extraDirs.readWrite.flatMap(d => Vector(CliWord("--rw"), CliWord(d.unwrap))) :+
       CliWord("--")
@@ -84,11 +86,7 @@ object SessionResume:
   /** Reads and unsets [[prefixEnvVar]] so child processes never inherit it. Falls back to
     * the basename of `SCRIPTS_COMMAND` or `fallback`.
     */
-  def takePrefix(fallback: CommandName): IO[Vector[CliWord]] = IO {
-    val raw = sys.env.get(prefixEnvVar.unwrap)
-    Zone.acquire { implicit z =>
-      val _ = stdlib.unsetenv(toCString(prefixEnvVar.unwrap))
-    }
+  def takePrefix(fallback: CommandName): IO[Vector[CliWord]] = Env.take(prefixEnvVar).map { raw =>
     val fromEnv = raw
       .flatMap(text => scala.util.Try(upickle.default.read[Vector[String]](text)).toOption)
       .filter(_.nonEmpty)

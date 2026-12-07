@@ -23,10 +23,10 @@ check that does not give the result here as an issue.
 3. In the same shell, each of these commands must work: `git status`,
    `curl -I https://api.github.com`, and `echo $TMPDIR` (it must be in the agents'
    home). `nix build --no-link nixpkgs#hello` must fail (no Nix daemon). In
-   `agent-shell claude --mode nix`, it must work.
+   `agent-shell claude --nix`, it must work.
 4. Run `claude` and log in: the login page opens in your browser. In a terminal of VS
    Code, try `/ide`.
-5. In a project, run `agent-shell claude --mode system`. In its shell, these commands
+5. In a project, run `agent-shell claude --system`. In its shell, these commands
    must show
    the system: `launchctl print gui/$(id -u)`, `log show --last 1m`, `ps -ax`,
    `lsof -iTCP -sTCP:LISTEN`, `df -h`, `diskutil list`, `vm_stat`. These commands must

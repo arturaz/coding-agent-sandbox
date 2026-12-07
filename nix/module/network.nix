@@ -6,7 +6,7 @@
 # - Listed: the agent has only loopback (`isolate`). It reaches the internet only
 #   through nono's proxy, which allows only the domains of all agents and the agent's
 #   own (sandbox-settings.nix). No DNS, no other protocols.
-# - Open (the open-network mode): the proxy allows all domains, and nono does not
+# - Open (a mode with `--open`): the proxy allows all domains, and nono does not
 #   limit the network (agent-sandbox runs it with `--sandbox-policy external`). Programs
 #   that do not use the proxy (Java's) connect directly.
 #
@@ -195,8 +195,8 @@ in
 
     description = ''
       The domains that nono's proxy lets an agent reach, from the agent's own `domains`,
-      `openNetwork` and `homeMode`: null for all domains. In the home mode, not the
-      domains of all agents.
+      `openNetwork` and `homeMode`: null for all domains. With `homeMode` (the home
+      mode, `network = "api"` and the install sandbox), not the domains of all agents.
     '';
 
     default =
@@ -217,7 +217,7 @@ in
   };
 
   options.programs.agent-sandbox.nonoProfile = lib.mkOption {
-    type = lib.types.functionTo lib.types.package;
+    type = lib.types.functionTo lib.types.attrs;
     internal = true;
     readOnly = true;
 
@@ -225,8 +225,8 @@ in
       nono's profile for an agent in the sandbox, from the agent's own domains
       (`programs.agent-sandbox.agents.<n>.domains`) and `openNetwork`. With `home` (the `-home`
       commands), the agent reads the user's home, except the paths in `home.hidden`,
-      and reaches only `domains`. With `updateMode` (the install sandbox), it also
-      reaches only `domains`. With `nixDaemon`, it connects to the Nix daemon. With
+      and reaches only `domains`. With `apiNetwork` (`network = "api"`) and
+      `updateMode` (the install sandbox), it also reaches only `domains`. With `nixDaemon`, it connects to the Nix daemon. With
       `systemMode`, it also reads `systemModePaths` on Linux. On macOS, the agent
       cannot change the files in `fixed`
       and the directories in `fixedDirs` (relative to the agents' home,
@@ -241,6 +241,7 @@ in
         home ? null,
         fixed ? [ ],
         fixedDirs ? [ ],
+        apiNetwork ? false,
         updateMode ? false,
         nixDaemon ? false,
         systemMode ? false,
@@ -275,10 +276,11 @@ in
             lib.optional (fixedParents != [ ])
               "(deny file-write-unlink ${lib.concatMapStringsSep " " fixedRegex fixedParents})";
 
-        # Not the domains of all agents in the home mode and the install sandbox.
+        # Not the domains of all agents with `apiNetwork`, in the home mode and in the
+        # install sandbox.
         proxyDomains = cfg.proxyDomains {
           inherit domains openNetwork;
-          homeMode = homeMode || updateMode;
+          homeMode = homeMode || apiNetwork || updateMode;
         };
         allowDomain = if proxyDomains == null then [ "*" ] else access.render proxyDomains;
 
@@ -303,7 +305,8 @@ in
               agentHome
               "/tmp"
               "/dev"
-            ] ++ lib.optional daemonMode cfg.forwardedPortsDir;
+            ]
+            ++ lib.optional daemonMode cfg.forwardedPortsDir;
 
             # bubblewrap shows the user's home read-only.
             read =
@@ -378,15 +381,13 @@ in
           unsafe_macos_seatbelt_rules = seatbeltRules ++ fixedRules;
         };
       in
-      pkgs.writeText "agent-network.json" (
-        builtins.toJSON (
-          {
-            meta.name = "agent-network";
-            network.allow_domain = allowDomain;
-          }
-          // (if isDarwin then darwinProfile else linuxProfile)
-        )
-      );
+      # As data, not a file: the settings of a mode hold it in parts, and agent-sandbox
+      # writes the profile of the session (`Main.profileInHome`).
+      {
+        meta.name = "agent-network";
+        network.allow_domain = allowDomain;
+      }
+      // (if isDarwin then darwinProfile else linuxProfile);
   };
 
   config.programs.agent-sandbox.assertions =

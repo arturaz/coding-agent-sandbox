@@ -10,8 +10,23 @@ import com.monovore.decline.{Argument, Command, Opts}
 import yantl.Newtype
 
 /** A program's command-line arguments, as given. */
-object CliArgs extends Newtype.WithoutValidationOf[List[String]]
+object CliArgs extends Newtype.WithoutValidationOf[List[String]]:
+
+  /** `args` split at the first `--`: the words before it, and the words after it. */
+  def split(args: CliArgs): SplitArgs =
+    val (own, rest) = args.unwrap.span(_ != "--")
+    SplitArgs(CliArgs(own), CliArgs(rest.drop(1)))
+
 type CliArgs = CliArgs.Type
+
+/** A command line split at its first `--` ([[CliArgs.split]]).
+  *
+  * @param own
+  *   The words before `--`: the command's own arguments.
+  * @param passed
+  *   The words after `--`, for the program that the command runs. Empty without `--`.
+  */
+final case class SplitArgs(own: CliArgs, passed: CliArgs)
 
 /** An environment variable's name. */
 object EnvVar extends TextNewtype

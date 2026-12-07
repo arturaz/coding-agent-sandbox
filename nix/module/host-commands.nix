@@ -995,7 +995,7 @@ in
     type = types.attrsOf rule;
     internal = true;
     readOnly = true;
-    description = "The commands of the system mode, by the name that the agent types.";
+    description = "The commands of a mode with `system` (or the flag `--system`), by the name that the agent types.";
     default = if isDarwin then darwin else linux;
   };
 }

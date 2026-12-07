@@ -162,6 +162,26 @@ object Json:
 
     case other => other
 
+  /** `a` and `b` merged (nix/lib/parts.nix): the fields of both objects, two objects at
+    * one field merged again, and two arrays one after the other. Another value in both
+    * is an error, with its path from `at`.
+    */
+  def merge(a: ujson.Value, b: ujson.Value, at: JsonPath): Either[Message, ujson.Value] = (a, b) match
+    case (ujson.Obj(x), ujson.Obj(y)) =>
+      y.toVector
+        .foldLeftM(x.toVector) { case (fields, (key, value)) =>
+          Option(fields.indexWhere(_._1 == key)).filter(_ >= 0) match
+            case None    => Right(fields :+ (key -> value))
+            case Some(i) => merge(fields(i)._2, value, at / key).map(merged => fields.updated(i, key -> merged))
+        }
+        .map(ujson.Obj.from)
+
+    case (ujson.Arr(x), ujson.Arr(y)) => Right(ujson.Arr.from(x ++ y))
+
+    case _ =>
+      val where = if at.unwrap.isEmpty then "the top" else at.unwrap
+      Left(msg"Both have a value at $where, and not two objects or two arrays: they do not merge.")
+
 extension (json: ujson.Value)
   /** The value at `path` (object keys, outermost first), if every step is an object
     * holding the next key.

@@ -8,10 +8,11 @@ def as_alice(command: str) -> str:
     return f"su - alice -c {shlex.quote(command)}"
 
 
-def shell(script: str, mode: str | None = None, cwd: str = "~/project", agent: str = "claude") -> str:
-    """`script` in `agent-shell <agent>` (with `--mode <mode>`), started in `cwd`."""
+def shell(script: str, mode: str | None = None, cwd: str = "~/project", agent: str = "claude", flags: str = "") -> str:
+    """`script` in `agent-shell <agent>` (with `--mode <mode>` and the flags `flags`), started in `cwd`."""
     mode_arg = "" if mode is None else f"--mode {mode} "
-    return as_alice(f"cd {cwd} && agent-shell {agent} {mode_arg}-- -c {shlex.quote(script)}")
+    flags_arg = "" if flags == "" else f"{flags} "
+    return as_alice(f"cd {cwd} && agent-shell {agent} {mode_arg}{flags_arg}-- -c {shlex.quote(script)}")
 
 
 # A key in alice's home, and a project.
@@ -22,6 +23,11 @@ machine.succeed(as_alice("cd ~/project && git init -q && echo first > file"))
 with subtest("the project is read-write, its .git/hooks read-only"):
     machine.succeed(shell("echo changed > file"))
     machine.succeed("grep -q changed /home/alice/project/file")
+    # --read-only shows the project, but the agent changes nothing there.
+    machine.succeed(shell("grep -q changed file", flags="--read-only"))
+    machine.fail(shell("echo other > file", flags="--read-only"))
+    machine.fail(shell("touch new-file", flags="--read-only"))
+    machine.succeed("grep -q changed /home/alice/project/file && test ! -e /home/alice/project/new-file")
     machine.fail(shell("touch .git/hooks/pre-commit"))
 
 with subtest("the agent has its own home, not alice's"):
@@ -199,7 +205,7 @@ with subtest("each project has its own transcripts and memory"):
 
 with subtest("the agent cannot make a user namespace or put input into the terminal"):
     machine.fail(shell("unshare --user true"))
-    machine.fail(shell("unshare --user true", mode="open-network"))
+    machine.fail(shell("unshare --user true", flags="--open"))
     # EPERM from the filter. Without it, ENOTTY: the input is not a terminal.
     tiocsti = (
         "import errno, fcntl, termios\n"
@@ -240,17 +246,28 @@ with subtest("Java programs use nono's proxy and trust its CA"):
     out = java_get("https://repo1.maven.org/maven2/")
     assert "407" not in out and "502" in out, f"Java did not authenticate to the proxy: {out}"
 
-with subtest("only a mode with nix reaches the Nix daemon"):
+with subtest("only a mode with --nix reaches the Nix daemon"):
     # The daemon builds outside the sandbox, with all of the network.
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket"))
     status, out = machine.execute(shell("nix store ping --store daemon 2>&1"))
-    assert status == 126 and "claude-mode nix" in out, f"no nix mode hint: {status} {out}"
+    assert status == 126 and "claude-mode --nix" in out, f"no --nix hint: {status} {out}"
     # The real nix binary still cannot reach the daemon when called directly.
     machine.fail(shell("$(type -aP nix | tail -n 1) store ping --store daemon"))
     machine.fail(shell("test -S /nix/var/nix/daemon-socket/socket", mode="home", cwd="~"))
     status, out = machine.execute(shell("nix-build --version 2>&1", mode="home", cwd="~"))
-    assert status == 126 and "claude-mode nix" in out, f"no nix mode hint in home mode: {status} {out}"
-    machine.succeed(shell("nix store ping --store daemon", mode="nix"))
+    assert status == 126 and "claude-mode --nix" in out, f"no --nix hint in home mode: {status} {out}"
+    machine.succeed(shell("nix store ping --store daemon", flags="--nix"))
+    # The home mode reads all of the home, thus it does not take the Nix daemon.
+    machine.fail(shell("true", mode="home", cwd="~", flags="--nix"))
+    status, out = machine.execute(as_alice("cd ~ && claude-mode home --nix -- --version 2>&1"))
+    assert status != 0 and "does not take --nix" in out and "reads all of your home" in out, f"home --nix not refused: {status} {out}"
+    out = machine.succeed(as_alice("claude-mode --help"))
+    assert "--nix (danger: high)" in out and "Not --nix" in out, f"no flags in the help: {out}"
+    # claude-mode refuses two flags that set the network, and the Nix daemon with only the API.
+    status, out = machine.execute(as_alice("cd ~/project && claude-mode --offline --open -- --version 2>&1"))
+    assert status != 0 and "set network in two ways" in out, f"--offline --open not refused: {status} {out}"
+    status, out = machine.execute(as_alice("cd ~/project && claude-mode --offline --nix -- --version 2>&1"))
+    assert status != 0 and "sends data only to its API" in out, f"--offline --nix not refused: {status} {out}"
 
 with subtest("the home mode reads the home, but not the keys, and changes nothing"):
     # In the home mode, HOME is the agents' home: thus the full paths.
@@ -279,7 +296,7 @@ with subtest("a mode with ssh runs a command on its host, but ssh gets no option
     # The key stays outside the sandbox. The other modes have no ssh.
     machine.fail(shell("cat /home/alice/.ssh/agent-remote", mode="remote"))
     machine.fail(shell("ssh self true"))
-    machine.fail(shell("ssh self true", mode="system"))
+    machine.fail(shell("ssh self true", flags="--system"))
     out = machine.succeed(as_alice("claude-mode --help"))
     assert "remote" in out and "a test of ssh." in out, f"the mode is not in the help: {out}"
     shell_help = machine.succeed(as_alice("agent-shell --help"))
@@ -354,6 +371,10 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     machine.succeed("rm /tmp/approval-asked")
     out = machine.succeed(shell(curl_status("https://allowed.test") + "true", mode="home", cwd="~"))
     assert "403" in out, f"the home mode did not get 403: {out}"
+    machine.fail("test -e /tmp/approval-asked")
+    # --offline reaches only the agent's API, as the home mode, and asks nothing.
+    out = machine.succeed(shell(curl_status("https://allowed.test") + "true", flags="--offline --read-only"))
+    assert "403" in out, f"--offline did not get 403: {out}"
     machine.fail("test -e /tmp/approval-asked")
 
 with subtest("directory access approvals, rules, one-shot grants, and CLI flags"):
@@ -440,8 +461,8 @@ with subtest("directory access approvals, rules, one-shot grants, and CLI flags"
     machine.succeed(shell("grep -q always-data /home/alice/always-dir/data"))
     machine.succeed(shell("grep -q always-data /home/alice/always-dir/data", cwd="~/other"))
 
-    # Open-network mode also allows agent-request-dir.
-    machine.fail(shell("agent-request-dir ro ~/deny-dir", mode="open-network"))
+    # The open network also allows agent-request-dir.
+    machine.fail(shell("agent-request-dir ro ~/deny-dir", flags="--open"))
     machine.succeed("test $(grep -c deny-dir /tmp/dir-approval-asked) = 2")
 
     # Home mode disables agent-request-dir.
@@ -515,17 +536,19 @@ with subtest("each profile has its own sandbox home, unsandboxed config dir and 
 
     # Each command sets AGENT_SANDBOX_MODE and AGENT_SANDBOX_PROFILE for the status line.
     assert machine.succeed(shell('printf "%s:%s" "$AGENT_SANDBOX_MODE" "${AGENT_SANDBOX_PROFILE:-}"')).strip() == "sandbox:"
-    assert machine.succeed(shell('printf "%s:%s" "$AGENT_SANDBOX_MODE" "${AGENT_SANDBOX_PROFILE:-}"', mode="nix")).strip() == "nix:"
+    assert machine.succeed(shell('printf "%s:%s" "$AGENT_SANDBOX_MODE" "${AGENT_SANDBOX_PROFILE:-}"', flags="--nix")).strip() == "sandbox+nix:"
+    # The sandbox unsets the flags that it got from agent-shell, and names the variant.
+    assert machine.succeed(shell('printf "%s:%s" "${AGENT_SANDBOX_FLAGS-unset}" "$AGENT_SANDBOX_NAME"', flags="--nix --read-only")).strip() == "unset:agent-shell-claude-sandbox_nix_read-only"
     assert machine.succeed(run_profiled("profiled-one", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox:one"
     assert machine.succeed(run_profiled("profiled", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox:one"
-    assert machine.succeed(run_profiled("profiled-two-mode nix --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "nix:two"
-    assert machine.succeed(run_profiled("profiled-mode open-network --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "open-network:one"
+    assert machine.succeed(run_profiled("profiled-two-mode --nix --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox+nix:two"
+    assert machine.succeed(run_profiled("profiled-mode --open --", 'printf "%s:%s" "$AGENT_SANDBOX_MODE" "$AGENT_SANDBOX_PROFILE"')).strip() == "sandbox+open:one"
 
     machine.succeed(as_alice("mkdir -p ~/.profiled-one ~/.profiled-two && echo s1 > ~/.profiled-one/creds.json && echo s2 > ~/.profiled-two/creds.json"))
     machine.fail(shell("grep -q s1 /home/alice/.profiled-one/creds.json", mode="home", cwd="~"))
     machine.fail(shell("grep -q s2 /home/alice/.profiled-two/creds.json", mode="home", cwd="~"))
 
-with subtest("the system mode allows only the listed host-command verbs and options"):
+with subtest("--system allows only the listed host-command verbs and options"):
     allowed = [
         "systemctl status multi-user.target --no-legend",
         "systemctl list-units --type=service --state=running",
@@ -563,15 +586,20 @@ with subtest("the system mode allows only the listed host-command verbs and opti
     ]
     checks += [f"check 0 {cmd}" for cmd in allowed]
     checks += [f"check 126 {cmd}" for cmd in refused]
-    machine.succeed(shell("\n".join(checks), mode="system"))
+    machine.succeed(shell("\n".join(checks), flags="--system"))
+    # A flag adds its capability to any mode: here the Nix daemon and the commands that show the system.
+    # After the subtest of ssh: the commands outside the sandbox need XDG_RUNTIME_DIR.
+    both = "nix store ping --store daemon && systemctl status multi-user.target --no-legend"
+    machine.succeed(shell(both, flags="--nix --system"))
+    machine.succeed(shell(both, flags="--open --nix --system"))
 
-with subtest("only a mode with system reads /var/log, read-only"):
+with subtest("only a mode with --system reads /var/log, read-only"):
     machine.succeed("echo log-entry > /var/log/agent-sandbox-test.log && chmod 644 /var/log/agent-sandbox-test.log")
     machine.succeed("echo root-secret > /var/log/agent-sandbox-root.log && chmod 600 /var/log/agent-sandbox-root.log")
     machine.fail(shell("cat /var/log/agent-sandbox-test.log"))
-    machine.succeed(shell("grep -q log-entry /var/log/agent-sandbox-test.log", mode="system"))
-    machine.fail(shell("cat /var/log/agent-sandbox-root.log", mode="system"))
-    machine.fail(shell("touch /var/log/agent-sandbox-write", mode="system"))
+    machine.succeed(shell("grep -q log-entry /var/log/agent-sandbox-test.log", flags="--system"))
+    machine.fail(shell("cat /var/log/agent-sandbox-root.log", flags="--system"))
+    machine.fail(shell("touch /var/log/agent-sandbox-write", flags="--system"))
     machine.succeed(shell("grep -q log-entry /var/log/agent-sandbox-test.log", mode="home", cwd="~"))
     machine.succeed("rm -f /var/log/agent-sandbox-test.log /var/log/agent-sandbox-root.log")
 
@@ -663,10 +691,14 @@ with subtest("interactive sessions print a copy-pasteable resume command"):
 
     # agy-style equals join across default sandbox, mode, extra dir, and home mode.
     assert_resume(run_tty(f"fake {shlex.quote(write_id(uuid1))}"), f"fake --conversation={uuid1}")
-    assert_resume(run_tty(f"fake-mode nix -- {shlex.quote(write_id(uuid1))}"), f"fake-mode nix -- --conversation={uuid1}")
+    # Without a mode, the resume command names the mode sandbox.
     assert_resume(
-        run_tty(f"fake-mode nix --ro /tmp/nix-dir-ro -- {shlex.quote(write_id(uuid1))}"),
-        f"fake-mode nix --ro /tmp/nix-dir-ro -- --conversation={uuid1}",
+        run_tty(f"fake-mode --nix -- {shlex.quote(write_id(uuid1))}"),
+        f"fake-mode sandbox --nix -- --conversation={uuid1}",
+    )
+    assert_resume(
+        run_tty(f"fake-mode sandbox --system --nix --ro /tmp/nix-dir-ro -- {shlex.quote(write_id(uuid1))}"),
+        f"fake-mode sandbox --nix --system --ro /tmp/nix-dir-ro -- --conversation={uuid1}",
     )
     assert_resume(
         run_tty(f"fake-mode home -- {shlex.quote(write_id(uuid1))}", cwd="~"),
@@ -676,10 +708,13 @@ with subtest("interactive sessions print a copy-pasteable resume command"):
     # claude-style space join across profiles, aliases, modes, external, and unsandboxed.
     assert_resume(run_tty(f"profiled {shlex.quote(write_id(uuid2))}"), f"profiled --resume {uuid2}")
     assert_resume(run_tty(f"profiled-one {shlex.quote(write_id(uuid2))}"), f"profiled-one --resume {uuid2}")
-    assert_resume(run_tty(f"profiled-mode nix -- {shlex.quote(write_id(uuid2))}"), f"profiled-mode nix -- --resume {uuid2}")
     assert_resume(
-        run_tty(f"profiled-two-mode nix -- {shlex.quote(write_id(uuid2))}"),
-        f"profiled-two-mode nix -- --resume {uuid2}",
+        run_tty(f"profiled-mode --open -- {shlex.quote(write_id(uuid2))}"),
+        f"profiled-mode sandbox --open -- --resume {uuid2}",
+    )
+    assert_resume(
+        run_tty(f"profiled-two-mode --nix -- {shlex.quote(write_id(uuid2))}"),
+        f"profiled-two-mode sandbox --nix -- --resume {uuid2}",
     )
     assert_resume(
         run_tty(f"profiled-external {shlex.quote(write_id(uuid2))}"),

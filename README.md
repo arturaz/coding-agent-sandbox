@@ -28,19 +28,28 @@ out.
 For each agent (here `claude`):
 
 - `claude`: the agent in the sandbox. Use it for most work.
-- `claude-mode <mode>`: the agent in another mode. `claude-mode --help` shows the
-  danger of each mode and when to use it. `claude-mode --details` shows exactly what
-  each mode can read, write and reach.
-  - `open-network`: the sandbox, with all of the network (for the login).
-  - `nix`: the sandbox, and the Nix daemon (`nix build`). The daemon builds outside
-    the sandbox, with all of the network, thus its danger is high. `claude` alone has
-    no Nix daemon.
-  - `system`: the sandbox, and commands that only show the system (`systemctl
-    status`, `journalctl`, `ps`, ...).
+- `claude-mode [<mode>] [<flags>]`: the agent in another mode. Without a mode, it
+  is the sandbox. `claude-mode --help` shows the danger of each mode, when to
+  use it, and the flags that it takes. `claude-mode --details` shows exactly what each
+  mode can read, write and reach.
   - `home`: your home read-only, without the credentials, and only the agent's API.
   - `unsandboxed`: no sandbox, only after you type `CONFIRM`.
   - Your own modes (`programs.agent-sandbox.modes`), for example one with more
     domains, or with ssh to some hosts.
+
+  A flag changes one capability of any mode, when the rules of the mode allow it:
+  - `--nix`: the Nix daemon (`nix build`). The daemon builds outside the sandbox, with
+    all of the network, thus its danger is high. `claude` alone has no Nix daemon.
+    The home mode and `--offline` do not take it.
+  - `--open`: all of the network (for the login).
+  - `--offline`: only the agent's API. Not GitHub, npm or the Nix cache.
+  - `--read-only`: the project, read-only.
+  - `--system`: commands that only show the system (`systemctl status`, `journalctl`,
+    `ps`, ...).
+
+  For example, `claude-mode --nix --system` is the sandbox with the Nix daemon and
+  the system. `claude-mode --read-only --offline` is for a review of code that you do
+  not trust: the agent changes nothing, and sends data only to its vendor.
 - `claude-move-settings`: moves your settings and login into the sandbox's home.
 
 With `programs.agent-sandbox.profiles`, one agent can have multiple isolated logins
@@ -147,7 +156,7 @@ Before you trust the sandbox on a Mac, do the checks in
 Run `claude` (or `codex`, `agy`) in a project. The first time, the sandbox installs it
 into the sandbox's home. At the first start of each day, it asks whether to update the
 agent when a new version is available (docs/agent-sandbox.md, "Installs and updates"). To keep your settings and login, stop all sessions of the agent and
-run `claude-move-settings` first. Else log in with `claude-mode open-network`.
+run `claude-move-settings` first. Else log in with `claude-mode --open`.
 
 Before each start, the sandbox shows what changed in the files that all sessions use
 (MCP servers, skills), and asks. Type `d` to see the changes in jjui, or in the command

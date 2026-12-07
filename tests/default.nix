@@ -1,5 +1,6 @@
 # The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
-# settings, settings that must fail, and on Linux a VM that runs the sandbox
+# settings, the flags of the default modes and the parts of their settings, settings
+# that must fail, and on Linux a VM that runs the sandbox
 # (vm.nix) and one of nono's patch fallback-route.patch (nono-fallback.nix).
 {
   pkgs,
@@ -210,6 +211,22 @@ let
       programs.agent-sandbox.modes.home.domains."gitlab.example.com" = access.readOnly;
     };
 
+    "a mode with only the API and the Nix daemon" = withAllAgents {
+      programs.agent-sandbox.modes.review = {
+        use = "a review.";
+        network = "api";
+        nix = true;
+      };
+    };
+
+    "a mode with only the API and a domain" = withAllAgents {
+      programs.agent-sandbox.modes.review = {
+        use = "a review.";
+        network = "api";
+        domains."gitlab.example.com" = access.readOnly;
+      };
+    };
+
     "a mode with a domain that is not a name" = withAllAgents {
       programs.agent-sandbox.modes.deploy = {
         use = "a deploy.";
@@ -331,7 +348,7 @@ let
           {
             agent = "claude";
             profile = "work";
-            mode = "open-network";
+            mode = "sandbox+open";
           }
         ];
       };
@@ -344,6 +361,80 @@ let
       ];
     };
   };
+
+  # The settings of the default modes, without the package.
+  defaults =
+    (lib.evalModules {
+      modules = [
+        ../nix/module
+        { _module.args.pkgs = pkgs; }
+      ]
+      ++ withAllAgents { };
+    }).config.programs.agent-sandbox;
+
+  # The flags of the default modes, as `<mode>: --<flag> <status>`.
+  expectedFlags = [
+    "home: --nix refused"
+    "home: --offline has"
+    "home: --open refused"
+    "home: --read-only has"
+    "home: --system has"
+    "sandbox: --nix takes"
+    "sandbox: --offline takes"
+    "sandbox: --open takes"
+    "sandbox: --read-only takes"
+    "sandbox: --system takes"
+  ];
+
+  flagStates = lib.concatLists (
+    lib.mapAttrsToList (
+      mode: f:
+      map (
+        x:
+        "${mode}: --${x.name} ${
+          if x.status == "Has" then
+            "has"
+          else if x.status == "Takes" then
+            "takes"
+          else
+            "refused"
+        }"
+      ) f.json.flags
+    ) defaults.modeFlags.modes
+  );
+
+  # The pairs of flags that the default modes refuse, as `<mode>: --<a> --<b>`.
+  expectedPairs = [
+    "sandbox: --nix --offline"
+    "sandbox: --offline --open"
+  ];
+
+  refusedPairs = lib.concatLists (
+    lib.mapAttrsToList (
+      mode: f: map (p: "${mode}: ${lib.concatMapStringsSep " " (x: "--${x}") p.flags}") f.json.pairs
+    ) defaults.modeFlags.modes
+  );
+
+  # Each flag and pair of flags of each mode whose merged parts are not the settings of
+  # the mode with them (`partsMismatches` in nix/module/sandbox.nix), with the default
+  # settings and with the team's.
+  mismatchesOf =
+    modules:
+    (lib.evalModules {
+      modules = [
+        ../nix/module
+        { _module.args.pkgs = pkgs; }
+        {
+          programs.agent-sandbox = {
+            programPackage = self.packages.${system}.agent-sandbox;
+            nonoPackage = self.packages.${system}.nono;
+          };
+        }
+      ]
+      ++ modules;
+    }).config.programs.agent-sandbox.partsMismatches;
+
+  mismatches = mismatchesOf (withAllAgents { }) ++ mismatchesOf [ team ];
 
   # Those of `wrong` that evaluate: none must.
   accepted = lib.filterAttrs (
@@ -380,7 +471,7 @@ in
 
         {
           agent = "claude";
-          mode = "open-network";
+          mode = "sandbox+open";
         }
       ];
     };
@@ -401,6 +492,19 @@ in
         }
       ];
     }).activationPackage;
+
+  mode-flags =
+    lib.throwIf (flagStates != expectedFlags)
+      "The flags of the default modes are ${lib.concatStringsSep ", " flagStates}, not ${lib.concatStringsSep ", " expectedFlags}."
+      (
+        lib.throwIf (refusedPairs != expectedPairs)
+          "The default modes refuse the pairs of flags ${lib.concatStringsSep ", " refusedPairs}, not ${lib.concatStringsSep ", " expectedPairs}."
+          (
+            lib.throwIf (mismatches != [ ])
+              "The merged parts of these variants are not their settings: ${lib.concatStringsSep ", " mismatches}."
+              (pkgs.runCommand "mode-flags" { } "touch $out")
+          )
+      );
 
   wrong-settings-fail =
     lib.throwIf (accepted != { })

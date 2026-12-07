@@ -52,10 +52,11 @@ let
         default = null;
 
         description = ''
-          The mode's name in `programs.agent-sandbox.modes`. Null: the main command of
-          the agent or of the profile (the mode `sandbox`, or no agent-sandbox on a
-          profile with `externallySandboxed`). A profile with `externallySandboxed` has
-          no modes, thus its mode is null.
+          The mode's name in `programs.agent-sandbox.modes`, or the name of a variant
+          of it with flags (`sandbox+open`, `modeFlags` in modes.nix). Null: the main
+          command of the agent or of the profile (the mode `sandbox`, or no
+          agent-sandbox on a profile with `externallySandboxed`). A profile with
+          `externallySandboxed` has no modes, thus its mode is null.
         '';
       };
     };
@@ -88,9 +89,9 @@ let
     else
       lib.optional (!(canSummarize ? ${name}))
         "${at}: ${what} cannot summarize (programs.agent-sandbox.agents.${e.agent}.summarizeArgs is null)."
-      ++
-        lib.optional (e.mode != null && !(cfg.modes ? ${e.mode}))
-          "${at}: ${what}: ${e.mode} is not a mode (${lib.concatStringsSep ", " (lib.attrNames cfg.modes)})."
+      ++ lib.optional (
+        e.mode != null && cfg.modeFlags.variantError e.mode != null
+      ) "${at}: ${what}: ${e.mode}: ${cfg.modeFlags.variantError e.mode}"
       ++
         lib.optional (e.mode != null && cfg.agentInstances.${name}.externallySandboxed)
           "${at}: ${what}: an outside sandbox contains it (externallySandboxed), thus it has no modes. Remove the mode.";
@@ -121,6 +122,7 @@ let
         modes = lib.mapAttrsToList (mode: c: {
           name = mode;
           program = lib.getExe c;
+          flags = cfg.modeFlags.modes.${mode}.json;
         }) cfg.instanceModeCommands.${name};
       }) canSummarize;
 
@@ -144,7 +146,7 @@ in
         {
           agent = "claude";
           profile = "personal";
-          mode = "open-network";
+          mode = "sandbox+open";
         }
       ];
 

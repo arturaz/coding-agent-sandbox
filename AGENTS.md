@@ -14,7 +14,7 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
   it runs outside it. A check that the agent must not get past is never only in
   `inside/`. `nix/home-manager.nix`, `nix/standalone.nix`,
   `nix/nixos.nix`: how the module gets into a home, a package, a NixOS system.
-- `nix/lib/`: Nix functions that the module uses (`checks.nix`, `scripts-command.nix`,
+- `nix/lib/`: Nix functions that the module uses (`checks.nix`, `parts.nix`, `scripts-command.nix`,
   `self-updating.nix`).
 - `scala/`: the program `agent-sandbox` (Scala Native, `project.scala` at the root).
   `scala/mains/`: one file per subcommand, and `Commands.scala`, the dispatcher.

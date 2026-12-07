@@ -25,43 +25,55 @@ The commands of each agent:
 
 - `claude`: the agent in the sandbox. It reads and changes only the project, and
   reaches only the listed network domains. Use it for most work.
-- `claude-mode <mode>`: the agent in another mode. `claude-mode --help` tells the
-  danger of each mode, what it can reach and when to use it (`Capabilities.summary` in
-  `scala/mains/AgentMode.scala`). `claude-mode --details [<mode>]` shows
-  the exact paths, domains and commands of a mode, from the settings of its sandbox
-  (`accessOf` in `nix/module/sandbox.nix`). Give the agent's own arguments
-  after `--` (`claude-mode home -- --resume`). The modes:
+- `claude-mode [<mode>] [<flags>]`: the agent in another mode. Without a mode, the
+  mode is `sandbox`. `claude-mode --help` tells the danger of each mode,
+  what it can reach, when to use it and the flags that it takes
+  (`Capabilities.summary` in `scala/mains/AgentMode.scala`).
+  `claude-mode --details [<mode>] [<flags>]` shows the exact paths, domains
+  and commands of a mode, from the settings of its sandbox (`accessOf` in
+  `nix/module/sandbox.nix`). Give the agent's own arguments after `--`
+  (`claude-mode home -- --resume`). The modes:
   - `sandbox`: the same as `claude`.
-  - `open-network`: the sandbox, but the agent reaches all of the network (see
-    [The network](#the-network)), and the Nix daemon.
-  - `nix`: the sandbox, and the Nix daemon: `nix build`, `nix develop`,
-    `nix flake check` (see [The Nix daemon](#the-nix-daemon)).
-  - `system`: the sandbox, and the agent can also see the system: `systemctl status`,
-    `journalctl`, `ps` and other commands that only show. On Linux, it also reads
-    `/var/log` (see [The system](#the-system)).
   - `home`: the agent reads all of your home, except credentials, and sees the system
-    as in `system`. It changes nothing, and reaches only its own API (see
+    as with `--system`. It changes nothing, and reaches only its own API (see
     [Your home](#your-home)).
   - `unsandboxed`: the agent without the sandbox. It starts only after you type
     `CONFIRM` (see [Without the sandbox](#without-the-sandbox)). Only `claude` and
     `codex` have it.
   - Your own modes (see [Your own modes](#your-own-modes)).
+
+  A flag changes one capability of any mode (see [Flags](#flags)):
+  - `--nix`: the Nix daemon: `nix build`, `nix develop`, `nix flake check` (see
+    [The Nix daemon](#the-nix-daemon)).
+  - `--open`: all of the network, for the login or a download from a domain that the
+    list does not have (see [The network](#the-network)).
+  - `--offline`: only the agent's API, as in the home mode. Not GitHub, npm, the Nix
+    cache, the TCP servers or the shared MCP servers.
+  - `--read-only`: the project, read-only. The agent reads it, and changes nothing.
+  - `--system`: the agent can also see the system: `systemctl status`, `journalctl`,
+    `ps` and other commands that only show. On Linux, it also reads `/var/log` (see
+    [The system](#the-system)).
+
+  For a review of code that you do not trust (a pull request of another person, a
+  cloned repository), use `claude-mode --read-only --offline`. The agent cannot change
+  the project, and all that it reads goes only to its vendor.
 - `claude-move-settings`: moves the agent's settings from your home into the
   sandbox's home (see [Using it](#using-it)).
 
 To see what an agent sees, run `agent-shell <agent>` in a project (for example,
 `agent-shell claude`). It starts a shell in that agent's sandbox view, with the
 programs of `programs.agent-sandbox.shellPackages` (for example, a file manager).
-Pass `--mode <mode>` to enter another mode (`open-network`, `system`, `home`, or
-your own), and `--ro <dir>` or `--rw <dir>` to add extra directories for that
-shell. `agent-shell` reads the agent's saved grants and pending one-shot grants,
+Pass `--mode <mode>` to enter another mode (`home`, or your own), the flags of
+`claude-mode` to change a capability of it, and `--ro <dir>` or `--rw <dir>` to add
+extra directories for that shell. `agent-shell` reads the agent's saved grants and pending one-shot grants,
 without consuming the one-shot grants. The prompt of each shell starts with the name
-of its sandbox (for example, `(agent-shell-claude-system)`). Thus you see that you
+of its sandbox (for example, `(agent-shell-claude-sandbox_system)`). Thus you see that you
 are in the sandbox, and in which sandbox.
 
 Claude Code and `agy` also show the sandbox mode and the profile in their status line
 (`inside/status-line.sh`, set through `--settings` in `nix/module/agents.nix`). Each
-command sets `AGENT_SANDBOX_MODE` (`sandbox`, a mode name, `unsandboxed`, or `external`).
+command sets `AGENT_SANDBOX_MODE` (`sandbox`, a mode name, a mode name with its flags
+such as `sandbox+open`, `unsandboxed`, or `external`).
 For a profiled agent, it also sets `AGENT_SANDBOX_PROFILE`. The status line shows
 `sandbox` in green, other modes and `outside sandbox` in yellow, and `UNSANDBOXED` in
 red.
@@ -107,8 +119,8 @@ they are generic Linux programs.
   (`systemPaths` in `nix/module/sandbox-settings.nix`). The list has the
   directories of all Linux systems. A directory that your system does not have is
   empty in the sandbox. The sandbox does not show the Nix daemon's socket, thus
-  `nix build` and the other Nix commands that need the store fail. The mode `nix` has
-  them (see [The Nix daemon](#the-nix-daemon)). The sandbox turns on flakes and the
+  `nix build` and the other Nix commands that need the store fail. The flag `--nix`
+  gives them (see [The Nix daemon](#the-nix-daemon)). The sandbox turns on flakes and the
   `nix` command (`NIX_CONFIG` in `setEnv`,
   `nix/module/sandbox-settings.nix`), also when your `nix.conf` does not.
 - **Some files of your home**, read-only: the programs of Home Manager
@@ -198,7 +210,7 @@ shows only the new ones. It does not delete the audit.
 It reads nono's audit of each session (`nonoState` in `nix/module/sandbox.nix`). The
 agents cannot read or change it. The audit does not tell which process of the agent
 sent the request. Before each start, the sandbox removes the sessions that are older
-than `keepDays` (`nix/module/sandbox.nix`). The open-network mode also
+than `keepDays` (`nix/module/sandbox.nix`). A mode with `--open` also
 run in nono and have an audit, but there the proxy refuses no domain.
 
 Some features of Claude Code need more requests: to `api.anthropic.com`, and for
@@ -251,8 +263,8 @@ the listed sites and for the sites that you allow.
 With nono, the agent can use TCP on its own loopback (for example, a server of a
 test). That loopback is not the loopback of your machine.
 
-To give one session all of the network, start the agent in its open-network mode
-(for example, `claude-mode open-network`). The agent is still in the sandbox, and
+To give one session all of the network, start the agent with the flag `--open`
+(for example, `claude-mode --open`). The agent is still in the sandbox, and
 still in nono, in the network of your machine. Thus the session has an audit too
 (`agent-denials`). nono's proxy allows all domains there,
 and nono does not limit the other connections (`--sandbox-policy external`). Programs
@@ -263,7 +275,7 @@ A login in the browser comes back to the agent on `localhost`. With nono's `isol
 your browser cannot reach the agent's loopback network. Thus `agent-open-url` opens
 Claude Code's login with a page that shows a code (`loginCodePages` in
 `sandbox-settings.nix`). Paste that code at Claude Code's "Paste code here" prompt.
-Log in to Codex and agy in their open-network mode.
+Log in to Codex and agy with `--open` (`codex-mode --open`, `agy-mode --open`).
 
 ### Approve a domain
 
@@ -323,7 +335,7 @@ An allowed request goes out without request rules (`readOnly`, `allow`). Thus th
 agent can send data with it. A prompt injection can make the agent ask for a domain
 of an attacker. Allow only a request that you know, and that the work needs.
 
-The home mode, the install sandbox and the open-network mode do not ask. agent-approve
+The home mode, the install sandbox, `--offline` and `--open` do not ask. agent-approve
 listens on a socket of each session, in a directory that the agent cannot write
 (`Approval` in `scala/mains/AgentSandbox.scala`). On Linux, the agent can connect to
 the socket: then it can show a dialog, but the answer grants nothing.
@@ -418,7 +430,7 @@ start:
   `.git/config`, `.git/hooks`, and `.vscode/` read-only.
 - On macOS: `/private/tmp` and your `TMPDIR`.
 
-Unlike URL approvals, `agent-request-dir` also runs in `open-network` mode, with an
+Unlike URL approvals, `agent-request-dir` also runs with `--open`, with an
 extra warning in the dialog. It is off in `home` mode, the install sandbox, and
 shared MCP daemon sandboxes.
 
@@ -497,7 +509,7 @@ tcp = {
 `agent-sandbox` forwards each port with socat, as it does for `/ide` (`Forwarding` in
 `scala/mains/AgentSandbox.scala`). socat resolves the name and connects
 outside the sandbox. nono's audit does not show these connections. In the
-open-network mode, the agent connects to the server directly. There is no UDP.
+mode with `--open`, the agent connects to the server directly. There is no UDP.
 
 nono comes from the flake's nixpkgs (`packages/nono/`). An update of the flake's
 input updates it.
@@ -576,7 +588,7 @@ lock file for each window, with the port of the window's server and its token.
   `agent-sandbox` thus forwards the port in `CLAUDE_CODE_SSE_PORT` (VS Code's terminal
   sets it) into the agent's loopback, through a Unix socket (`Forwarding` in
   `scala/mains/AgentSandbox.scala`). The agent reaches no other port of
-  your machine. In the open-network mode, the agent reaches the port without
+  your machine. With `--open`, the agent reaches the port without
   this.
 
 Thus, with nono, `/ide` works only from a terminal of VS Code.
@@ -592,7 +604,8 @@ runs the code only after you accept it in VS Code.
 The sandbox hides your processes, the network of the host and D-Bus. Thus in
 `claude`, commands such as `systemctl status`, `journalctl -u caddy` and `ps` do not
 work, or show only the sandbox. For work on the system (a service that fails, a full
-disk), run `claude-mode system` (also `codex-mode system`, `agy-mode system`).
+disk), run `claude-mode --system` (also `codex-mode --system`, `agy-mode --system`).
+The flag adds the system to any mode, for example `claude-mode --system --nix`.
 
 In it, the commands of `nix/module/host-commands.nix` run outside the
 sandbox, as you, but without sudo. On Linux, these are `systemctl`, `journalctl`,
@@ -636,21 +649,22 @@ after that time. To change the system, the agent tells you the command, and you 
 (for example, with `! sudo ...` in Claude Code).
 
 With `programs.agent-sandbox.allowSuspend`, each sandbox (also
-`claude` and the open-network mode) gets `systemctl suspend` on Linux or `pmset
+`claude` and the modes with `--open`) gets `systemctl suspend` on Linux or `pmset
 sleepnow` on macOS in the same way. Give the agent work, and tell it to run that
-command at the end. Outside the system mode, `systemctl` accepts only bare `suspend`,
+command at the end. Without `--system`, `systemctl` accepts only bare `suspend`,
 with no options and no other arguments. It cannot ignore a program that stops the
 suspend (`--ignore-inhibitors`).
 
 The output of a system command is text from outside the project (log lines, the
 names of processes). A prompt injection in it can tell the agent to do things. In
-the system mode, the agent can still do only what it can do in `claude`, and see more.
+a mode with `--system`, the agent can still do only what it can do without it, and
+see more.
 
 ## Your home
 
 For questions about your home ("what can I clean up in my home?"), run
 `claude-mode home` (also `codex-mode home`, `agy-mode home`) in your home or in a
-directory in it. It is the sandbox of the system mode, with these differences:
+directory in it. It is the sandbox of `claude-mode --system`, with these differences:
 
 - **Your home, read-only, at its path.** The agent has no project. Its `HOME` is
   `programs.agent-sandbox.home`, at its own path. It writes only there, in its `/tmp`, and in
@@ -668,7 +682,7 @@ directory in it. It is the sandbox of the system mode, with these differences:
   (`sharingDomains`), not the features of `programs.agent-sandbox.claude`, and not the TCP
   servers (`tcp`).
 - **No Nix daemon**, as in the mode `sandbox` (see [The Nix daemon](#the-nix-daemon)).
-  `nix build` does not work.
+  `nix build` does not work, and the home mode does not take `--nix`.
 
 All that the agent reads goes to the API of its vendor. A file of your home that
 another person wrote (a download, a cloned repository) can have a prompt injection.
@@ -686,31 +700,69 @@ a derivation that downloads a URL with the data in it. The request does not go
 through nono's proxy, and `agent-denials` does not show it. Nix has no setting that
 stops this.
 
-Thus only a mode with `nix` (`programs.agent-sandbox.modes.<name>.nix`) gets the
-daemon's socket: the mode `nix` and the open-network mode. The open network sends
-data anywhere already. In the other modes, bubblewrap shows the socket's directory
+Thus only a mode with `nix` (`programs.agent-sandbox.modes.<name>.nix`) or with the
+flag `--nix` gets the daemon's socket. Use `--open --nix` for the old open-network
+mode: the open network sends data anywhere already. In the other modes, bubblewrap shows the socket's directory
 empty, and on macOS nono's profile does not let the agent connect to it. Wrappers
 for the Nix commands (`nixDaemonCommands` in `nix/module/sandbox.nix`) also come
-first in `PATH`. They exit with status 126 and tell the agent to start a session in
-the `nix` mode instead. The Nix programs in the store still run.
+first in `PATH`. They exit with status 126 and tell the agent to start a session
+with `--nix` instead. The Nix programs in the store still run.
 
-For work on a Nix project, run `claude-mode nix`. Its danger is `high`.
+For work on a Nix project, run `claude-mode --nix`. Its danger is `high`. The flag
+works with other modes too, for example `claude-mode --system --nix`, but not with
+the home mode or with `--offline`: they send data only to the agent's API, and a
+build sends data anywhere.
+
+## Flags
+
+The flags `--nix`, `--offline`, `--open`, `--read-only` and `--system` of
+`<agent>-mode` and `agent-shell` change one option of a mode (`flags` in
+`nix/module/modes.nix`). `--offline` and `--open` set `network`, `--read-only` sets
+`files`. A mode with flags is a variant of the mode. The name of a variant is the name
+of its mode with `+` and each added flag, for example `sandbox+open` (in
+`AGENT_SANDBOX_MODE`). The name of its sandbox has `_` in place of `+`
+(`claude-sandbox_open`, also in nono's audit and in the prompt of `agent-shell`). A
+flag that the mode has already changes nothing: `claude-mode home --offline` is the
+home mode.
+
+The rules between the options (`rules` in `nix/module/modes.nix`, see
+[Your own modes](#your-own-modes)) decide which flags a mode takes. For example, the
+home mode gets no Nix daemon, and `--offline` gets no Nix daemon. Two flags that set
+one option in two ways (`--offline --open`) do not go together. Each rule has two
+options. Thus the evaluation checks each flag and each pair of flags of each mode
+(`modeFlags`), and not each set of flags. For a flag or a pair that the rules refuse,
+`<agent>-mode` tells the rule. The rule of the mode `sandbox` applies only to the mode
+itself, because `claude` starts it and not a variant. The line "Flags:" of
+`<agent>-mode --help` shows the danger of each flag with each mode.
+
+Each mode has one command. Its settings are a base and a part for each value of each
+option that the mode or one of its flags gives (`nix/lib/parts.nix`). Thus the number
+of settings grows with the number of flags, and not with the number of their
+combinations. `<agent>-mode` gives the command the flags in `AGENT_SANDBOX_FLAGS`.
+The sandbox unsets the variable, and merges the base with the part of each value: the
+objects merge, and the lists join. A value that two parts set is an error. A check of
+the flake (`mode-flags`) compares the merged parts of each flag and each pair of flags
+with the settings that the evaluation makes for that variant.
 
 ## Your own modes
 
 `programs.agent-sandbox.modes` has the modes, by name (`nix/module/modes.nix`). The
-modes `sandbox` (the agent's command alone), `open-network`, `nix`, `system` and
-`home` are the default. A new name adds a mode: `claude-mode <name>`. Change a mode only after
+modes `sandbox` (the agent's command alone) and `home` are the default. A new name adds a mode: `claude-mode <name>`. Change a mode only after
 a switch of your settings: the evaluation then checks it. A mode is a set of
 capabilities:
 
-- `files`: `project` (the project, read-write) or `home` (your home, read-only, as in
-  [Your home](#your-home)).
-- `network`: `listed` (only the listed domains) or `open` (all of the network).
+- `files`: `project` (the project, read-write), `project-read-only` (the project,
+  read-only) or `home` (your home, read-only, as in [Your home](#your-home)). The flag
+  `--read-only` sets `project-read-only`.
+- `network`: `listed` (only the listed domains), `api` (only the agent's API, as in
+  the home mode) or `open` (all of the network). The flags `--offline` and `--open`
+  set `api` and `open`.
 - `domains`: more domains for this mode only, as `programs.agent-sandbox.domains`.
-- `system`: the commands that show the system (see [The system](#the-system)).
+- `system`: the commands that show the system (see [The system](#the-system)). The
+  flag `--system` adds it.
 - `ssh`: hosts on which the agent runs commands (see below).
-- `nix`: the Nix daemon (see [The Nix daemon](#the-nix-daemon)).
+- `nix`: the Nix daemon (see [The Nix daemon](#the-nix-daemon)). The flag `--nix`
+  adds it.
 - `use`: when to use the mode, for `--help`.
 
 `<agent>-mode --help` shows the danger of each mode, from its capabilities
@@ -720,9 +772,11 @@ access. The evaluation refuses a mode that gives too much:
 
 - The mode `sandbox` keeps the project and the listed network, without ssh and
   without the Nix daemon. `claude` and the VS Code extension start it. For more, make
-  a mode of its own.
+  a mode of its own, or use a flag.
 - A mode with `files = "home"` gets no other network: no `open`, no `domains`, no
   ssh, no Nix daemon. It reads all of your home, thus it sends data only to the agent's API.
+- A mode with `network = "api"` gets no `domains`, no ssh and no Nix daemon. Each of
+  them sends data to other servers than the agent's API.
 - The name `unsandboxed` is for the mode without the sandbox.
 
 ### ssh to some hosts
@@ -826,7 +880,7 @@ before the sandbox's `agy` in PATH. Then `agy` alone starts without the sandbox.
     can get any URL (see [The Nix daemon](#the-nix-daemon)).
   - A domain that you allow in a dialog, for the session or always (see
     [Approve a domain](#approve-a-domain)).
-  - The open-network mode. There, the agent can send data anywhere.
+  - A mode with `--open`. There, the agent can send data anywhere.
 
   Do not keep a plaintext secret in a project.
 - **Make commits.** It cannot push, because it has no credentials. You push.
@@ -994,7 +1048,7 @@ To install a program for the agents (for example, `metals-mcp` for a Scala proje
 it in the sandbox's home. `npm install --global` does not work in the sandbox: its
 directories are the [installs](#installs-and-updates), which are read-only. To
 install a program from a domain that the list does not have, run
-`agent-shell claude --mode open-network` in a terminal, and install it there (for
+`agent-shell claude --open` in a terminal, and install it there (for
 example, `cs install metals-mcp`). Then restart the agent.
 
 To start again from an empty home, stop all agents and delete `programs.agent-sandbox.home`.
@@ -1074,7 +1128,7 @@ The differences from Linux:
   to nono's proxy and to the forwarded ports (`--open-port`). Thus a test server on
   `127.0.0.1` does not work. For each server in `tcp`, socat listens on your
   `127.0.0.1:<localPort>`, outside the sandbox. Your other programs can connect to it
-  too. The open-network mode has the same Seatbelt rule.
+  too. A mode with `--open` has the same Seatbelt rule.
 - **Java.** Seatbelt refuses Java's connection to the proxy at `127.0.0.1` (Java
   uses an IPv6 socket for it). Thus agent-sandbox gives nono's proxy a free port,
   and socat outside the sandbox forwards that port from `::1` to `127.0.0.1`.
@@ -1082,7 +1136,7 @@ The differences from Linux:
   scala-cli writes the script that starts Bloop into your temporary directory of
   macOS, not into `TMPDIR`. A Seatbelt rule (`seatbeltRules` in `network.nix`)
   lets the agent use only files with that script's name there.
-- **The system.** The system mode runs the commands of macOS (`darwin` in
+- **The system.** A mode with `--system` runs the commands of macOS (`darwin` in
   `nix/module/host-commands.nix`): `launchctl`, `log`, `ps`, `lsof`,
   `netstat`, `ifconfig`, `df`, `diskutil`, `vm_stat`, `uptime`, `sw_vers`. With
   `programs.agent-sandbox.allowSuspend`, each sandbox also gets `pmset sleepnow`.
@@ -1159,7 +1213,7 @@ programs.agent-sandbox.summarize.order = [
   {
     agent = "claude";
     profile = "personal";
-    mode = "open-network";
+    mode = "sandbox+open";
   }
 ];
 ```
@@ -1167,14 +1221,15 @@ programs.agent-sandbox.summarize.order = [
 Without a profile, the entry is the default profile, or the agent itself when it has
 no profiles. Without a mode, the agent starts with its main command. That is its
 sandbox, or no sandbox on a profile with `externallySandboxed`. With a mode, it starts as
-`<agent>-mode <mode>` does. When an agent fails, answers nothing or does not answer in
+`<agent>-mode <mode>` does. A mode with flags is the name of its variant
+(`sandbox+open` is `<agent>-mode --open`, see [Flags](#flags)). When an agent fails, answers nothing or does not answer in
 `summarize.timeoutSeconds`, `agent-summarize` asks the next one.
 
 To ask only one agent, give `--agent`, `--profile` or `--mode` (Tab completes their
 values). The defaults are the only agent, its default profile and its main command:
 
 ```sh
-git diff | agent-summarize --profile work --mode open-network "Summarize the diff."
+git diff | agent-summarize --profile work --mode sandbox+open "Summarize the diff."
 ```
 
 Each agent gets the arguments of `agents.<name>.summarizeArgs`: for Claude Code, its

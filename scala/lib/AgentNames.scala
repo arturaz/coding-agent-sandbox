@@ -10,7 +10,9 @@ type AgentName = AgentName.Type
 object ProfileName extends TextNewtype
 type ProfileName = ProfileName.Type
 
-/** The name of a mode, as the user types it (modes.nix): `open-network`. */
+/** The name of a mode, as the user types it (modes.nix): `home`. A variant of a mode
+  * with flags has a [[VariantName]] (`sandbox+open`).
+  */
 object ModeName extends TextNewtype:
   /** The mode of `<agent>` itself. */
   val sandbox: ModeName = ModeName("sandbox")

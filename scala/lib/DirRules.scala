@@ -147,6 +147,9 @@ enum ModeFiles derives upickle.default.Reader:
   /** The project, read-write. */
   case Project
 
+  /** The project, read-only. */
+  case ProjectReadOnly
+
   /** All of the user's home, read-only, except `homeHidden`. */
   case Home
 
@@ -193,7 +196,7 @@ object DirPolicy:
   /** Host-side environment variable giving `agent-dir-approve` the verified project root. */
   val projectEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_PROJECT")
 
-  /** Host-side environment variable telling `agent-dir-approve` whether open-network mode is active. */
+  /** Host-side environment variable telling `agent-dir-approve` whether the network is open (`--open`). */
   val openNetworkEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_OPEN_NETWORK")
 
   private val systemProtectedPrefixes: Vector[os.Path] = Vector(
