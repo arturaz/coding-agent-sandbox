@@ -30,6 +30,8 @@
 //   `Backend.Bubblewrap.seccomp`).
 // - with `hostCommands`, a way to run the commands of a list outside the sandbox (the
 //   flag `--system`: systemctl, journalctl, ps, ...). See `HostCommands`.
+// - with `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>`, `ssh <host> <command>`
+//   with the read-only commands of the host's system. See `RemoteCommands`.
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
@@ -196,6 +198,36 @@ final case class Opener(receiver: os.Path, bin: os.Path, socket: os.RelPath) der
   */
 final case class HostCommands(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
     derives upickle.default.Reader
+
+/** Runs `ssh <host> <command>` for the agent on the hosts of `--ssh-ro-linux` and
+  * `--ssh-ro-macos` (`RemoteSsh.hostsEnvVar`, from agent-mode or agent-shell): the
+  * read-only commands of the host's system, and others after a dialog
+  * (agent-host-command with `remote`). Without such hosts, the sandbox does not use it.
+  * Before the start, agent-sandbox checks each host with `RemoteSsh.probe`. It works as
+  * `HostCommands` does, with a socket of its own. `bin`, first in the agent's `PATH`,
+  * has `ssh`, which sends a command for one of the hosts to the socket.
+  *
+  * @param receiver
+  *   agent-host-command, with the rules of the remote hosts.
+  * @param bin
+  *   A directory with `ssh` (`remoteSsh` in nix/module/sandbox.nix).
+  * @param socket
+  *   The socket's name in the socket directory.
+  * @param answerWait
+  *   How long socat waits for the answer: longer than the command and the dialog.
+  * @param ssh
+  *   ssh's program, for the probe.
+  * @param probeTimeout
+  *   How long the probe of a host can run.
+  */
+final case class RemoteCommands(
+    receiver: os.Path,
+    bin: os.Path,
+    socket: os.RelPath,
+    answerWait: Seconds,
+    ssh: os.Path,
+    probeTimeout: Seconds
+) derives upickle.default.Reader
 
 /** Gives the agent the images of the user's clipboard
   * (`programs.agent-sandbox.clipboardImages`), for example a screenshot to paste into
@@ -618,6 +650,10 @@ final case class Config(
     opener: Opener,
     /** None: the agent runs no command outside the sandbox. */
     hostCommands: Option[HostCommands],
+    /** None: the mode takes no `--ssh-ro-linux` and `--ssh-ro-macos` (the home mode, a
+      * mode with only the agent's API).
+      */
+    remoteCommands: Option[RemoteCommands],
     /** None: the agent does not get the images of the clipboard. */
     clipboard: Option[Clipboard],
     /** None: a request to a domain that is not listed fails (403) without a question. */
@@ -1155,8 +1191,9 @@ object Main:
         )
       )
     // The sockets of the session, each at its name in `socketDir`.
-    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.clipboard.map(_.socket) ++
-      config.sharedMcp.map(_.socket) ++ config.gitSsh.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
+    val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.remoteCommands.map(_.socket) ++
+      config.clipboard.map(_.socket) ++ config.sharedMcp.map(_.socket) ++ config.gitSsh.map(_.socket) ++
+      config.dirApproval.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1568,6 +1605,26 @@ object Main:
         else warn(msg"No terminal to ask: ${config.name} starts. The next start on a terminal asks again.").await
   }
 
+  /** The settings of `ssh <host> <command>` for `hosts` (`RemoteCommands`), after the
+    * probe of each host. None without hosts. Fails when the mode does not take hosts,
+    * when there is no socket directory, or when a probe fails.
+    */
+  def startRemote(config: Config, hosts: Vector[RemoteHost], socketDir: Option[os.Path]): ScriptT[Option[RemoteCommands]] =
+    if hosts.isEmpty then none[RemoteCommands].pure[ScriptT]
+    else
+      async[ScriptT] {
+        val remote = config.remoteCommands
+          .toRight(
+            msg"${config.name} does not take --ssh-ro-linux or --ssh-ro-macos: it reads your home or sends data only to the agent's API, and a command on a host can send data anywhere."
+          )
+          .orFail
+          .await
+        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus --ssh-ro-linux and --ssh-ro-macos cannot work.").await
+        progress(msg"Checks the shell and the system of ${hosts.map(h => show"${h.host} (${h.platform})").mkString(", ")} over ssh.").await
+        hosts.traverse_(h => RemoteSsh.runProbe(remote.ssh, h, remote.probeTimeout).liftToScript.flatMap(_.orFail)).await
+        Some(remote)
+      }
+
   /** Resolves Nix, saved, one-shot, and CLI `--ro`/`--rw` directories for a session. */
   def resolveExtraDirs(
       config: Config,
@@ -1709,6 +1766,26 @@ object Main:
         IO.blocking(os.makeDir.all(dir, perms = "rwx------")).attempt.map(_.toOption.as(dir))
       ))
     val socketDir = sessionDir(os.rel / show"$pid").await
+    val remoteHosts = RemoteSsh.fromEnv.liftToScript.await.orFail.await
+    val remote = startRemote(config, remoteHosts, socketDir).await
+    // The answers "for this session" of agent-host-command's dialog, in a directory of
+    // their own: the agent gets `socketDir`. A file of an old session with the same PID
+    // goes away.
+    val sessionRules = remote
+      .flatTraverse(_ =>
+        sessionDir(os.rel / show"$pid-ssh").flatMap(_.traverse(dir =>
+          val file = dir / "session-rules"
+          IO.blocking(os.remove(file, checkExists = false)).as(file)
+        ))
+      )
+      .await
+    val remoteEnv = Env(
+      RemoteSsh.env(remoteHosts).unwrap ++
+        sessionRules.map(file => RemoteSsh.sessionRulesEnvVar.unwrap -> file.toString)
+    )
+    val remoteAgentEnv = Env(
+      remote.map(_ => RemoteSsh.agentHostsEnvVar.unwrap -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
+    )
     // agent-approve's socket, in a directory of its own: the agent gets `socketDir`.
     // Without it, a request to a domain that is not listed fails without a question.
     val approvalSocket = config.approval
@@ -1749,6 +1826,8 @@ object Main:
       listen(socketDir.map(_ / opener.socket), opener.receiver, Seconds(30), next)
     def hostCommandsOutside(next: Vector[CliWord]): Vector[CliWord] =
       hostCommands.fold(next)(h => listen(socketDir.map(_ / h.socket), h.receiver, h.answerWait, next))
+    def remoteOutside(next: Vector[CliWord]): Vector[CliWord] =
+      remote.fold(next)(r => listen(socketDir.map(_ / r.socket), r.receiver, r.answerWait, next))
     def clipboardOutside(next: Vector[CliWord]): Vector[CliWord] =
       clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
     def sharedMcpOutside(next: Vector[CliWord]): Vector[CliWord] =
@@ -1794,7 +1873,8 @@ object Main:
       withCommands(
         config.forwarding.shell,
         opener,
-        Vector(opener.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++ sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
+        Vector(opener.bin) ++ remote.map(_.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++
+          sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
         CliWord.of(config.program)
       ) ++ args.unwrap.map(CliWord(_))
     def buildCommand(sessionFile: Option[SessionFile]): IO[CommandWords] =
@@ -1813,7 +1893,7 @@ object Main:
         daemonSocketDir = daemonSocketDir,
         daemonPort = daemonPort,
         approvalSocket = approvalSocket,
-        env = Env(baseEnv.unwrap ++ daemonEnv.unwrap ++ resumeEnv),
+        env = Env(baseEnv.unwrap ++ daemonEnv.unwrap ++ remoteAgentEnv.unwrap ++ resumeEnv),
         profile = resolvedProfile,
         program = baseProgram
       )
@@ -1823,13 +1903,19 @@ object Main:
         case b: Backend.Seatbelt => seatbelt(session, b)
       sandboxIo.map(sandbox =>
         CommandWords(
-          openerOutside(hostCommandsOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox)))))))
+          openerOutside(
+            hostCommandsOutside(
+              remoteOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox))))))
+            )
+          )
             .map(_.unwrap)
         )
       )
+    // For the programs outside the sandbox: agent-dir-approve and agent-host-command.
     val hostDirApproveEnv = Env(
       project.map(p => DirPolicy.projectEnvVar.unwrap -> p.toString).toMap ++
-        Option.when(config.network == Network.Open)(DirPolicy.openNetworkEnvVar.unwrap -> "1")
+        Option.when(config.network == Network.Open)(DirPolicy.openNetworkEnvVar.unwrap -> "1") ++
+        remoteEnv.unwrap
     )
     (config.resume, interactive) match
       case (Some(resumeSpec), true) =>

@@ -759,7 +759,11 @@ of its mode with `+` and each added flag, for example `sandbox+open` (in
 `AGENT_SANDBOX_MODE`). The name of its sandbox has `_` in place of `+`
 (`claude-sandbox_open`, also in nono's audit and in the prompt of `agent-shell`). A
 flag that the mode has already changes nothing: `claude-mode home --offline` is the
-home mode.
+home mode. `--ro`, `--rw`, `--ssh-ro-linux` and `--ssh-ro-macos` are not flags of a
+mode: they add a directory or a host to one session (see
+[Approve a directory](#approve-a-directory) and
+[Read-only ssh to any host](#read-only-ssh-to-any-host)). No flag of your settings can
+have their names.
 
 The rules between the options (`rules` in `nix/module/modes.nix`, see
 [Your own modes](#your-own-modes)) decide which flags a mode takes. For example, the
@@ -870,6 +874,91 @@ restrict ssh-ed25519 AAAA... agent-sandbox-deploy-web
 ```
 
 To stop the access, remove the key's line on the host.
+
+### Read-only ssh to any host
+
+For work on another machine (a server that fails, a full disk there), start a
+session with `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` (repeat the flag for
+more hosts). It needs no change on the host: ssh runs outside the sandbox with your
+own ssh settings, keys and ssh agent. Give the flag before `--`, to `<agent>-mode` or
+`agent-shell`:
+
+```
+claude-mode --ssh-ro-linux web.example.com --ssh-ro-macos build-mac -- --resume
+```
+
+In the session, the agent runs `ssh <host> <command> [<argument>...]`. The `ssh` in
+the sandbox sends the words to `agent-host-command` (`remote` in
+`scala/mains/AgentHostCommand.scala`) outside the sandbox, which decides:
+
+1. A deny rule (see below) refuses the command.
+2. A read-only command of the host's system runs without a question: the rules of the
+   `--system` commands of that system (`remoteSystemCommands` in
+   `nix/module/host-commands.nix`), with the program from the host's own PATH. Linux
+   and macOS have their own rules, because an option can show other data on the other
+   system (`ps -e` shows the environment of the processes on macOS).
+3. An allow rule allows the command.
+4. Else a dialog asks you (`programs.agent-sandbox.approvals.ssh.enable`, on by
+   default). Without the dialog, the command fails.
+
+ssh gets options that win over your ssh settings (`RemoteSsh.safeOptions` in
+`scala/lib/RemoteSsh.scala`): no question (no password, and only a host key that your
+`known_hosts` has), no forwarding, no tunnel, no command on your machine, no terminal
+and no input. Thus there is no way from the host back to your machine. ssh gets the
+host after `--`, and the agent cannot give ssh options. The host must be in the form of the flag:
+a name, `<user>@<host>` or a host of your `~/.ssh/config`.
+
+ssh gives the host one command line, and the shell of your user on the host reads it.
+Thus `agent-host-command` puts the command and each argument in single quotes: the
+shell runs the words as they are, and `$(...)`, backquotes, `;` and `>` in an argument
+do nothing. The agent must give the command and each argument as a word of its own.
+`ssh web 'systemctl status caddy'` fails, `ssh web systemctl status caddy` works.
+
+Before the start, the sandbox runs a probe on each host. The probe changes nothing.
+The start stops when:
+
+- ssh fails: the host does not answer, its key is not in your `~/.ssh/known_hosts`, or
+  your key or ssh agent cannot log in. Connect once with your own ssh first.
+- the shell of your user on the host is not a POSIX shell (fish, csh, the shell of a
+  device). Such a shell does not read single quotes as sh does.
+- the host has another system than the flag (`uname -s` is not `Linux` or `Darwin`).
+
+The flags do not work in the home mode or with `--offline`: the agent then sends data
+only to its API, and a command on a host can send data anywhere. The mode's own `ssh`
+hosts (see above) still work in the same session.
+
+The dialog shows the host and the command. It gives six answers:
+
+- **Deny** (the default): refuses this command only.
+- **Deny for this session**: refuses this command on this host until the session
+  ends.
+- **Always deny**: refuses this command on this host in all sessions of this agent and
+  profile.
+- **Allow once**: runs this command only.
+- **Allow for this session**: runs this command on this host until the session ends.
+- **Always allow**: asks for a rule, and then saves it for all sessions of this agent
+  and profile. The rule starts as the host, the command and its arguments. You can
+  change an argument to `*` (any one word), the last arguments to `**` (any words), and
+  the host to `*` (all hosts). A rule that does not cover the agent's command is not
+  saved, and the command does not run.
+
+An allowed command runs as your user on the host. It can change the host or send its
+data to other servers. Thus allow only a command that you know.
+
+The answers "always" go into a file of the agent and profile
+(`programs.agent-sandbox.approvals.ssh.saved`), one rule as JSON on each line. Rules
+in Nix have the same form:
+
+```nix
+programs.agent-sandbox.approvals.ssh.rules.claude-work = {
+  "*".allow = [ [ "docker" "logs" "--tail" "*" "*" ] ];
+  "web.example.com".deny = [ [ "sudo" "**" ] ];
+};
+```
+
+Each rule is a list of words: the command (a name, not a wildcard), then its
+arguments. A deny rule wins over an allow rule and over a read-only command.
+`agent-approvals` prints the saved rules as Nix for this option.
 
 ## Without the sandbox
 

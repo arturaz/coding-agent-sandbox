@@ -1,11 +1,15 @@
-# The approval of requests to domains that are not listed (`programs.agent-sandbox.approvals`)
-# and of requests to access directories outside the project (`approvals.dirs`).
+# The approval of requests to domains that are not listed (`programs.agent-sandbox.approvals`),
+# of requests to access directories outside the project (`approvals.dirs`), and of
+# commands on remote hosts (`approvals.ssh`).
 # For network requests, nono's proxy holds the request and asks agent-approve
 # (scala/mains/AgentApprove.scala), outside the sandbox. For directories,
 # `agent-request-dir` inside the sandbox asks agent-dir-approve
 # (scala/mains/AgentDirApprove.scala), and approved grants take effect on the next
-# session start. `agent-approvals` (scala/mains/AgentApprovals.scala) prints the saved
-# network and directory rules as Nix. See docs/agent-sandbox.md.
+# session start. For a command on a remote host of `--ssh-ro-linux` or
+# `--ssh-ro-macos` that is not read-only (`approvals.ssh`), agent-host-command
+# (scala/mains/AgentHostCommand.scala) asks outside the sandbox. `agent-approvals`
+# (scala/mains/AgentApprovals.scala) prints the saved network, directory and ssh rules
+# as Nix. See docs/agent-sandbox.md.
 {
   config,
   lib,
@@ -279,6 +283,81 @@ let
     ) cfg.dirs.rules
   );
 
+  # The remote host of an ssh rule: a host of `--ssh-ro-linux` or `--ssh-ro-macos`
+  # (`SshDestination` in agentsandbox.lib), or `*` for all of them.
+  sshHostPattern = "[*]|[A-Za-z0-9][A-Za-z0-9._@:-]*";
+
+  # The command of an ssh rule: a name, not a path and not a wildcard
+  # (`RemoteCommandName` in agentsandbox.lib).
+  sshCommandPattern = "[A-Za-z0-9][A-Za-z0-9._-]*";
+
+  # A word of an ssh rule: no control characters. The program gets each word as it is
+  # (`RemoteSsh.commandLine`), thus a word can have spaces and quotes.
+  sshWord = types.strMatching "[^[:cntrl:]]*";
+
+  sshDestination = types.submodule {
+    options = {
+      allow = lib.mkOption {
+        type = types.listOf (types.nonEmptyListOf sshWord);
+        default = [ ];
+        description = "The commands that run without a dialog.";
+      };
+
+      deny = lib.mkOption {
+        type = types.listOf (types.nonEmptyListOf sshWord);
+        default = [ ];
+        description = "The commands that fail without a dialog. A deny rule wins over an allow rule.";
+      };
+    };
+  };
+
+  # The ssh rules of each instance as agent-host-command reads them (`SshRule`).
+  sshRuleLists = lib.mapAttrs (
+    _: hosts:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        host: d:
+        map (pattern: {
+          answer = "Allow";
+          inherit host pattern;
+        }) d.allow
+        ++ map (pattern: {
+          answer = "Deny";
+          inherit host pattern;
+        }) d.deny
+      ) hosts
+    )
+  ) cfg.ssh.rules;
+
+  sshErrors = lib.concatLists (
+    lib.mapAttrsToList (
+      instance: hosts:
+      let
+        at = "programs.agent-sandbox.approvals.ssh.rules.${instance}";
+      in
+      lib.optional (
+        !lib.elem instance instances
+      ) "${at}: ${instance} is not an agent or profile (${lib.concatStringsSep ", " instances})."
+      ++ lib.concatLists (
+        lib.mapAttrsToList (
+          host: d:
+          lib.optional (
+            builtins.match sshHostPattern host == null
+          ) "${at}.\"${host}\": a host is * or matches ${sshHostPattern}."
+          ++ lib.concatMap (
+            pattern:
+            let
+              shown = builtins.toJSON pattern;
+            in
+            lib.optional (builtins.match sshCommandPattern (lib.head pattern) == null)
+              "${at}.\"${host}\": the first word of ${shown} is the command: a name that matches ${sshCommandPattern}, not * or **."
+            ++ lib.optional (lib.elem "**" (lib.init pattern)) "${at}.\"${host}\": in ${shown}, ** comes only as the last word."
+          ) (d.allow ++ d.deny)
+        ) hosts
+      )
+    ) cfg.ssh.rules
+  );
+
   # The dialog of the system. Its arguments: the seconds that it waits, the title and
   # the text.
   mkDialog =
@@ -309,6 +388,10 @@ let
   dirDialog =
     mkDialog "agent-dir-approval-dialog" ./outside/dir-approval-dialog-linux.sh
       ./outside/dir-approval-dialog-macos.sh;
+
+  sshDialog =
+    mkDialog "agent-ssh-approval-dialog" ./outside/ssh-approval-dialog-linux.sh
+      ./outside/ssh-approval-dialog-macos.sh;
 
   # Asks for the paths that "Always allow" covers. Its arguments: the seconds that it
   # waits, the title, the text and the path to start with. It prints the pattern.
@@ -416,7 +499,7 @@ in
       readOnly = true;
 
       default =
-        if cfg.enable || cfg.dirs.enable then
+        if cfg.enable || cfg.dirs.enable || cfg.ssh.enable then
           scriptsCommand {
             name = "agent-approvals";
 
@@ -426,12 +509,14 @@ in
               saved = "${cfg.saved}/${name}";
               dirRules = dirRuleLists.${name} or [ ];
               dirSaved = "${cfg.dirs.saved}/${name}";
+              sshRules = sshRuleLists.${name} or [ ];
+              sshSaved = "${cfg.ssh.saved}/${name}";
             }) instances;
           }
         else
           null;
 
-      description = "`agent-approvals`, which prints the saved rules as Nix for `rules` and `dirs.rules`.";
+      description = "`agent-approvals`, which prints the saved rules as Nix for `rules`, `dirs.rules` and `ssh.rules`.";
     };
 
     dirs = {
@@ -500,18 +585,108 @@ in
       };
     };
 
+    ssh = {
+      enable = lib.mkOption {
+        type = types.bool;
+        default = cfg.enable;
+        defaultText = lib.literalExpression "config.programs.agent-sandbox.approvals.enable";
+
+        description = ''
+          Whether `ssh <host> <command>` on a host of `--ssh-ro-linux` or
+          `--ssh-ro-macos` asks you in a dialog when the command is not a read-only
+          command of `remoteSystemCommands` and no rule covers it. Without it, such a
+          command fails. You deny or allow only this command, deny or allow it for the
+          rest of the session, or always deny or allow it (a rule of this agent and
+          profile, see `saved`). "Always allow" asks for the pattern that the rule
+          covers. An allowed command runs as you on the host, and it can change the
+          host. Thus allow only a command that you know.
+        '';
+      };
+
+      rules = lib.mkOption {
+        type = types.attrsOf (types.attrsOf sshDestination);
+        default = { };
+
+        example = {
+          claude-work."*".allow = [
+            [
+              "docker"
+              "logs"
+              "--tail"
+              "*"
+              "*"
+            ]
+          ];
+
+          claude-work."web.example.com".deny = [
+            [
+              "sudo"
+              "**"
+            ]
+          ];
+        };
+
+        description = ''
+          The rules of the ssh dialog, for each agent and profile (`claude`,
+          `claude-work`), then for each host as the flag gives it, or `*` for all hosts.
+          A rule is a list of words: the command, then its arguments. The command is a
+          name, not a wildcard. `*` is any one argument, and `**` (only as the last
+          word) is zero or more arguments. A command that a rule covers does not ask. A
+          deny rule wins over an allow rule, also over the read-only commands. The rules
+          have the same form as the lines in `saved`, and `agent-approvals` prints those
+          as Nix for this option.
+        '';
+      };
+
+      saved = lib.mkOption {
+        type = homePaths.type;
+        readOnly = true;
+        default = "${top.stateDir}/ssh-approval-rules";
+
+        description = ''
+          The directory with the rules that your answers "Always deny" and "Always
+          allow" of the ssh dialog add, outside the sandbox, on this machine only. One
+          file for each agent and profile, one rule on each line, as JSON. To forget an
+          answer, remove its line.
+        '';
+      };
+
+      ruleLists = lib.mkOption {
+        type = types.attrsOf (types.listOf types.attrs);
+        internal = true;
+        readOnly = true;
+        default = sshRuleLists;
+        description = "The ssh rules of each agent and profile, as agent-host-command reads them (`SshRule`).";
+      };
+
+      dialog = lib.mkOption {
+        type = types.package;
+        internal = true;
+        default = sshDialog;
+
+        description = ''
+          The program that asks the user about a command on a remote host
+          (`SshDialog` in agent-host-command): on Linux a notification with buttons
+          (notify-send), on macOS a dialog (osascript). Its arguments: the seconds that
+          it waits, the title and the text. It prints `deny`, `deny-session`,
+          `deny-always`, `allow-once`, `allow-session` or `allow-always`. The tests give
+          a program that answers without a person.
+        '';
+      };
+    };
+
     pathEditor = lib.mkOption {
       type = types.package;
       internal = true;
       default = pathEditor;
 
       description = ''
-        The program that asks for the paths that "Always allow" covers, for an HTTPS
-        request (`pathEditor` in agent-approve): on Linux a window with a text field
-        (zenity), on macOS a dialog (osascript). Its arguments: the seconds that it
-        waits, the title, the text and the path to start with. It prints the pattern
-        of paths: `*` is any text in one segment, `**` is zero or more segments. The
-        tests give a program that answers without a person.
+        The program that asks for the pattern that "Always allow" covers: the paths of
+        an HTTPS request (`pathEditor` in agent-approve), or the host and the words of
+        a command on a remote host (agent-host-command). On Linux a window with a text
+        field (zenity), on macOS a dialog (osascript). Its arguments: the seconds that
+        it waits, the title, the text and the text to start with. It prints the
+        pattern. The tests give a program that answers without a person.
       '';
     };
 
@@ -546,6 +721,6 @@ in
     assertions = map (message: {
       assertion = false;
       inherit message;
-    }) (errors ++ dirErrors);
+    }) (errors ++ dirErrors ++ sshErrors);
   };
 }

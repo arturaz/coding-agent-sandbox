@@ -80,6 +80,13 @@ mount the approved directory, or pass `--ro <dir>` / `--rw <dir>` to
 `<agent>-mode`. `agent-approvals` also prints saved permanent directory rules as Nix
 (`programs.agent-sandbox.approvals.dirs.rules`).
 
+With `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` (to `<agent>-mode` or
+`agent-shell`), the agent runs `ssh <host> <command>` on that host, with your own ssh
+settings and keys, and with no change on the host. The read-only commands of the host's
+system (`systemctl status`, `df`, `ps`, ...) run without a question. A dialog asks you
+about the other commands. `agent-approvals` also prints these saved rules as Nix
+(`programs.agent-sandbox.approvals.ssh.rules`).
+
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent
 gets only the images of the clipboard, never its text. It is off by default: the agent

@@ -305,7 +305,7 @@ with subtest("a mode with ssh runs a command on its host, but ssh gets no option
 with subtest("git in a session with --nix fetches a listed repository over ssh, but does not push"):
     # Uses the key, known_hosts and XDG_RUNTIME_DIR of the subtest of ssh.
     machine.succeed(as_alice(
-        "mkdir -p ~/repos && git init -q --bare ~/repos/listed.git && git init -q --bare ~/repos/other.git"
+        "mkdir -p ~/repos && git init -q --bare -b main ~/repos/listed.git && git init -q --bare -b main ~/repos/other.git"
         " && git init -q /tmp/git-src && cd /tmp/git-src && echo listed > file && git add file"
         " && git -c user.name=a -c user.email=a@example.com commit -qm listed"
         " && git push -q ~/repos/listed.git HEAD:main && git push -q ~/repos/other.git HEAD:main"
@@ -615,6 +615,107 @@ with subtest("--system allows only the listed host-command verbs and options"):
     both = "nix store ping --store daemon && systemctl status multi-user.target --no-legend"
     machine.succeed(shell(both, flags="--nix --system"))
     machine.succeed(shell(both, flags="--open --nix --system"))
+
+with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about the others"):
+    # Uses the key, known_hosts and XDG_RUNTIME_DIR of the subtest of ssh. The flag
+    # uses alice's own ssh settings and keys: a host of her ~/.ssh/config.
+    machine.succeed(as_alice(
+        "printf 'Host ro-self\\n  HostName localhost\\n  IdentityFile ~/.ssh/agent-remote\\n"
+        "Host ro-bob\\n  HostName localhost\\n  User bob\\n  IdentityFile ~/.ssh/agent-remote\\n' > ~/.ssh/config"
+        " && chmod 600 ~/.ssh/config"
+    ))
+    machine.succeed(
+        "install -d -o bob -m 700 /home/bob/.ssh"
+        " && install -o bob -m 600 /home/alice/.ssh/agent-remote.pub /home/bob/.ssh/authorized_keys"
+    )
+    ro = "--ssh-ro-linux ro-self"
+    checks = [
+        'check() { expected=$1; shift; out=$("$@" 2>&1); status=$?; '
+        'if [ "$status" -ne "$expected" ]; then echo "expected $expected for $*, got $status: $out" >&2; exit 1; fi; '
+        'printf "%s\\n" "$out"; }'
+    ]
+    # The read-only commands of Linux, and a command of a Nix allow rule: no dialog.
+    checks += [f"check 0 ssh ro-self {cmd}" for cmd in [
+        "systemctl status multi-user.target --no-legend",
+        "df -h",
+        "uptime",
+        "ps -ef",
+        "hostname",
+    ]]
+    # Refused without a run on the host: no command, one text with spaces, an option of
+    # ssh, a host that is not of the flag, a control character, a deny rule of Nix over
+    # a read-only command, and commands that the dialog denies.
+    checks += [f"check 126 ssh {cmd}" for cmd in [
+        "ro-self",
+        "ro-self 'systemctl status sshd'",
+        "-oProxyCommand=touch\\ /tmp/proxied ro-self true",
+        "localhost uptime",
+        "ro-self echo \"$(printf 'a\\nb')\"",
+        "ro-self df -i",
+        "ro-self systemctl restart sshd",
+        "ro-self sh -c id",
+        "ro-self cat /etc/shadow",
+        "ro-self ps aux",
+    ]]
+    out = machine.succeed(shell("\n".join(checks), flags=ro))
+    assert "multi-user.target" in out and "PID" in out, f"no output of the read-only commands: {out}"
+    asked = machine.succeed("cat /tmp/ssh-approval-asked")
+    assert asked == "systemctl restart sshd\nsh -c id\ncat /etc/shadow\nps aux\n", f"the dialog asked: {asked!r}"
+    machine.succeed("rm /tmp/ssh-approval-asked")
+    machine.fail("test -e /tmp/proxied")
+    # The host's shell gets each word in single quotes: it runs none of them.
+    words = "'$(touch /tmp/pwned1)' '`touch /tmp/pwned2`' '; touch /tmp/pwned3' \"a'b\" '>/tmp/pwned4'"
+    status, out = machine.execute(shell(f"ssh ro-self systemctl status {words} 2>&1", flags=ro))
+    assert "$(touch /tmp/pwned1)" in out and "a'b" in out, f"systemctl did not get the words as they are: {status} {out}"
+    machine.fail("test -e /tmp/pwned1 || test -e /tmp/pwned2 || test -e /tmp/pwned3 || test -e /tmp/pwned4")
+    # The answers: once asks each time, for the session asks once, always goes into the
+    # file and asks in no later session. "Always allow" covers the pattern of the
+    # editor (`* head **`).
+    for _ in range(2):
+        machine.succeed(shell("ssh ro-self whoami && ssh ro-self whoami && ssh ro-self date && ssh ro-self date", flags=ro))
+        machine.succeed(shell("! ssh ro-self uname -a && ! ssh ro-self uname -a", flags=ro))
+        machine.succeed(shell("ssh ro-self head -n1 /etc/hostname && ssh ro-self head -c1 /etc/passwd", flags=ro))
+        machine.succeed(shell("! ssh ro-self id", flags=ro))
+    asked = machine.succeed("cat /tmp/ssh-approval-asked")
+    expected = "whoami\nwhoami\ndate\nuname -a\nhead -n1 /etc/hostname\nid\n" + "whoami\nwhoami\ndate\nuname -a\n"
+    assert asked == expected, f"the dialog asked: {asked!r}"
+    saved = "/home/alice/.local/state/agent-sandbox/ssh-approval-rules/claude"
+    remembered = machine.succeed(f"cat {saved}")
+    expected = '{"answer":"Allow","host":"*","pattern":["head","**"]}\n{"answer":"Deny","host":"ro-self","pattern":["id"]}\n'
+    assert remembered == expected, f"the saved ssh rules: {remembered!r}"
+    # agent-approvals prints them as Nix, without the rules of the Nix settings.
+    machine.succeed(f"echo '{{\"answer\":\"Allow\",\"host\":\"ro-self\",\"pattern\":[\"hostname\"]}}' >> {saved}")
+    out = machine.succeed(as_alice("agent-approvals"))
+    for line in [
+        "programs.agent-sandbox.approvals.ssh.rules = {",
+        '"*" = {',
+        'allow = [ [ "head" "**" ] ];',
+        '"ro-self" = {',
+        'deny = [ [ "id" ] ];',
+    ]:
+        assert line in out, f"agent-approvals did not print {line!r}: {out}"
+    assert '"hostname"' not in out, f"agent-approvals printed a rule of the Nix settings: {out}"
+    machine.succeed(f"cat > /tmp/rules.nix <<'EOF'\n{{\n{out}}}\nEOF\nnix-instantiate --parse /tmp/rules.nix")
+    # The probe stops the start: a shell that is not POSIX, another system, a host that
+    # ssh cannot reach, one host for two systems, and a mode that sends data only to
+    # the agent's API.
+    for flags, expected in [
+        ("--ssh-ro-linux ro-bob", "not a POSIX shell"),
+        ("--ssh-ro-macos ro-self", "has the kernel Linux"),
+        ("--ssh-ro-linux no-such-host.invalid", "ssh to no-such-host.invalid failed"),
+        ("--ssh-ro-linux ro-self --ssh-ro-macos ro-self", "in --ssh-ro-linux and in --ssh-ro-macos"),
+        ("--ssh-ro-linux=-oProxyCommand=x", "is not an ssh host"),
+        (f"--offline {ro}", "does not take --ssh-ro-linux"),
+    ]:
+        status, out = machine.execute(shell("echo started", flags=flags) + " 2>&1")
+        assert status != 0 and expected in out and "started" not in out, f"{flags} did not stop the start: {status} {out}"
+    status, out = machine.execute(shell("echo started", mode="home", cwd="~", flags=ro) + " 2>&1")
+    assert status != 0 and "does not take --ssh-ro-linux" in out, f"the home mode took --ssh-ro-linux: {status} {out}"
+    # The mode's own ssh hosts still work in the same session.
+    out = machine.succeed(shell("ssh self echo from-the-host && ssh ro-self uptime", mode="remote", flags=ro))
+    assert "from-the-host" in out and "load average" in out, f"the two kinds of ssh hosts: {out}"
+    # Without the flag, no ssh.
+    machine.fail(shell("ssh ro-self uptime"))
 
 with subtest("only a mode with --system reads /var/log, read-only"):
     machine.succeed("echo log-entry > /var/log/agent-sandbox-test.log && chmod 644 /var/log/agent-sandbox-test.log")

@@ -228,20 +228,9 @@ final case class Fetch(repo: RepoKey, rule: RepoRule, args: SshArgs, gitProtocol
 
       case AddressFamily.V6 => CliWord.of("-6")
     // `-E`: ssh's messages go to the log, not into the socket. `-T`: no terminal.
-    // No question (no password, and only a host key that known_hosts has), no
-    // forwarding, and no command on this machine.
-    val words = CliWord.of(config.ssh, "-E", config.log, "-T") ++
-      Vector(
-        "BatchMode=yes",
-        "StrictHostKeyChecking=yes",
-        "UpdateHostKeys=no",
-        "ForwardAgent=no",
-        "ForwardX11=no",
-        "ClearAllForwardings=yes",
-        "Tunnel=no",
-        "PermitLocalCommand=no",
-        "RequestTTY=no"
-      ).flatMap(option => CliWord.of("-o", option)) ++
+    // `RemoteSsh.safeOptions`: no question, no forwarding, and no command on this
+    // machine.
+    val words = CliWord.of(config.ssh, "-E", config.log, "-T") ++ RemoteSsh.safeOptions ++
       identity ++ sendEnv ++ family ++
       CliWord.of("-p", rule.port.value, "-l", rule.user.unwrap, "--", args.target.host.unwrap) ++
       CliWord.of(show"git-upload-pack '${args.path}'")

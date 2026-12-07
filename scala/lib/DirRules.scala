@@ -350,21 +350,16 @@ object DirPolicy:
 
   /** Appends `rule` to `file` with private permissions (0700 dirs, 0600 file). */
   def saveRule(file: os.Path, rule: DirRule): IO[Option[Message]] =
-    IO.blocking {
-      os.makeDir.all(file / os.up, perms = "rwx------")
-      if !os.exists(file, followLinks = false) then os.write(file, show"${rule.line}\n", perms = "rw-------")
-      else os.write.append(file, show"${rule.line}\n")
-    }.as(none[Message])
+    Files
+      .appendPrivate(file, show"${rule.line}\n")
+      .as(none[Message])
       .handleError(e => msg"agent-dir-approve could not save the rule in $file: ${e.getMessage}.".some)
 
   /** Appends a one-shot grant `dir` to `file` with private permissions. */
   def saveOnce(file: os.Path, dir: ExtraDir): IO[Option[Message]] =
-    IO.blocking {
-      os.makeDir.all(file / os.up, perms = "rwx------")
-      val line = show"${upickle.default.write(dir)}\n"
-      if !os.exists(file, followLinks = false) then os.write(file, line, perms = "rw-------")
-      else os.write.append(file, line)
-    }.as(none[Message])
+    Files
+      .appendPrivate(file, show"${upickle.default.write(dir)}\n")
+      .as(none[Message])
       .handleError(e => msg"agent-dir-approve could not save the next-session grant in $file: ${e.getMessage}.".some)
 
   /** Reads one-shot grants from `file`. Ignores missing files or malformed lines. */

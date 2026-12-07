@@ -16,7 +16,7 @@ let
 
   # The settings of a team: other domains, a TCP server, a git repository over ssh, a
   # path to read and one to hide, modes of its own (one with ssh), a flag of its own, the images of the
-  # clipboard, and only Claude Code.
+  # clipboard, rules of commands on remote hosts, and only Claude Code.
   team = {
     programs.agent-sandbox = {
       presets.nixCache = false;
@@ -28,6 +28,25 @@ let
       enabledAgents = [ "claude" ];
       clipboardImages = true;
       sharedMcp.demo.command = [ "true" ];
+
+      approvals.ssh.rules.claude = {
+        "*".allow = [
+          [
+            "docker"
+            "logs"
+            "--tail"
+            "*"
+            "*"
+          ]
+        ];
+
+        "web.example.com".deny = [
+          [
+            "sudo"
+            "**"
+          ]
+        ];
+      };
 
       modes.deploy = {
         use = "a deploy of the team's service.";
@@ -138,6 +157,45 @@ let
 
     "a read-write directory approval rule over a system directory" = withAllAgents {
       programs.agent-sandbox.approvals.dirs.rules.claude.allProjects.readWrite = [ "/etc" ];
+    };
+
+    "an ssh approval rule for an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.not-an-agent."*".allow = [ [ "uptime" ] ];
+    };
+
+    "an ssh approval rule for a host that is not a host" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."-oProxyCommand=x".allow = [ [ "uptime" ] ];
+    };
+
+    "an ssh approval rule with a wildcard as the command" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."*".allow = [ [ "*" ] ];
+    };
+
+    "an ssh approval rule with a path as the command" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."*".allow = [ [ "/bin/sh" ] ];
+    };
+
+    "an ssh approval rule with ** before the last word" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."*".allow = [
+        [
+          "docker"
+          "**"
+          "logs"
+        ]
+      ];
+    };
+
+    "an ssh approval rule without words" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."*".deny = [ [ ] ];
+    };
+
+    "an ssh approval rule with a new line" = withAllAgents {
+      programs.agent-sandbox.approvals.ssh.rules.claude."*".allow = [
+        [
+          "echo"
+          "a\nb"
+        ]
+      ];
     };
 
     "a TCP server without a valid port" = withAllAgents {

@@ -10,6 +10,14 @@
 // agent-host-command (a refusal, a timeout, an output that is too long). The command
 // runs to its end before the answer starts, at most `timeout`, and its output is at
 // most `outputLimit` bytes.
+//
+// With `remote`, it runs `ssh <host> <command> [<argument>...]` on a host of
+// `--ssh-ro-linux` or `--ssh-ro-macos` (`RemoteSsh.hostsEnvVar`, from agent-sandbox).
+// A deny rule (`SshRule`: the Nix settings, the saved answers, the answers of the
+// session) refuses it. A read-only command of the host's system (`RemoteRules`) runs
+// without a question, and so does a command that an allow rule covers. Else
+// `SshDialog` asks the user. ssh gets the command and each argument in single quotes
+// (`CommandLine.ofAllQuoted`): the host's shell runs the words as they are.
 // See docs/agent-sandbox.md.
 package agentsandbox.host_command
 
@@ -20,11 +28,9 @@ import _root_.cps.monads.catsEffect.given
 import agentsandbox.lib.*
 import agentsandbox.lib.given
 
-/** What a command of the list can do.
+/** What a command of the list can do with its arguments (`argOptions` in
+  * host-commands.nix).
   *
-  * @param program
-  *   the program that runs outside the sandbox: the first of these paths that exists.
-  *   Each Linux system keeps systemd's programs in another directory.
   * @param fixedArgs
   *   the arguments before the agent's (`--no-pager`).
   * @param verbs
@@ -46,8 +52,7 @@ import agentsandbox.lib.given
   * @param endOfOptions
   *   how the program reads the agent's arguments after the verb.
   */
-final case class Rule(
-    program: Vector[os.Path],
+final case class ArgRule(
     fixedArgs: Vector[CliWord],
     verbs: Option[Vector[CliWord]],
     options: Vector[CliWord],
@@ -81,9 +86,77 @@ object AfterVerb:
   given upickle.default.Reader[AfterVerb] =
     upickle.default.reader[Boolean].map(ended => if ended then EndOfOptions else AsGiven)
 
+/** A command of the list on this machine.
+  *
+  * @param program
+  *   the program that runs outside the sandbox: the first of these paths that exists.
+  *   Each Linux system keeps systemd's programs in another directory.
+  */
+final case class Rule(program: Vector[os.Path], args: ArgRule)
+
 object Rule:
-  given upickle.default.Reader[Map[CommandName, Rule]] =
-    upickle.default.reader[Map[String, Rule]].map(_.map((name, rule) => CommandName(name) -> rule))
+  /** The program and the rule of the arguments are in one JSON object. */
+  given upickle.default.Reader[Rule] = upickle.default.reader[ujson.Value].map(json =>
+    Rule(upickle.default.read[Vector[os.Path]](json("program")), upickle.default.read[ArgRule](json))
+  )
+
+/** The commands of a list, by the name that the agent types. */
+given namedReader[A](using upickle.default.Reader[A]): upickle.default.Reader[Map[CommandName, A]] =
+  upickle.default.reader[Map[String, A]].map(_.map((name, value) => CommandName(name) -> value))
+
+/** The read-only commands of each system of a remote host (`remoteSystemCommands` in
+  * host-commands.nix). The host finds the program on its own PATH.
+  */
+final case class RemoteRules(linux: Map[CommandName, ArgRule], darwin: Map[CommandName, ArgRule])
+    derives upickle.default.Reader:
+  def of(platform: RemotePlatform): Map[CommandName, ArgRule] = platform match
+    case RemotePlatform.Linux => linux
+
+    case RemotePlatform.Macos => darwin
+
+/** The dialog that asks the user about a command that no rule decides.
+  *
+  * @param program
+  *   It asks the user. Its arguments: the seconds that it waits, the title, the text.
+  *   It prints a word of `SshAnswer`. Anything else denies.
+  * @param pathEditor
+  *   It asks for the rule of "Always allow". Its arguments: the seconds that it waits,
+  *   the title, the text, the text to start with. It prints the rule: the host (or
+  *   `*`), the command and its arguments. No output: the user did not give one.
+  * @param timeout
+  *   How long each waits for the user.
+  */
+final case class SshDialog(program: os.Path, pathEditor: os.Path, timeout: Seconds) derives upickle.default.Reader
+
+/** The rules of the commands on remote hosts (`approvals.ssh` in approvals.nix).
+  *
+  * @param name
+  *   The command of the sandbox (`claude`, `agent-shell-claude`), for the dialog.
+  * @param instance
+  *   The agent and profile (`claude`, `claude-work`): the saved rules are its own.
+  * @param rules
+  *   The rules of the Nix settings.
+  * @param saved
+  *   The file with the rules that the answers "Always deny" and "Always allow" add.
+  *   Outside the sandbox: the agent cannot change it.
+  * @param dialog
+  *   None: a command that no rule decides fails (`approvals.ssh.enable` is false).
+  */
+final case class SshApproval(
+    name: CommandName,
+    instance: CommandName,
+    rules: Vector[SshRule],
+    saved: os.Path,
+    dialog: Option[SshDialog]
+) derives upickle.default.Reader
+
+/** `ssh <host> <command>` on the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`.
+  *
+  * @param ssh
+  *   ssh's program. It uses the user's ssh settings and ssh agent, with
+  *   `RemoteSsh.safeOptions`.
+  */
+final case class Remote(ssh: os.Path, rules: RemoteRules, approval: SshApproval) derives upickle.default.Reader
 
 /** The settings nix/module/sandbox.nix writes.
   *
@@ -96,12 +169,68 @@ object Rule:
   * @param shell
   *   a POSIX shell (dash). Its `ulimit -f` limits the size of the output, on Linux and
   *   on macOS.
+  * @param remote
+  *   None: no `ssh` to the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`. Some: this
+  *   agent-host-command runs only that (`commands` is empty).
   */
-final case class Config(commands: Map[CommandName, Rule], timeout: Seconds, outputLimit: Bytes, shell: os.Path)
-    derives upickle.default.Reader
+final case class Config(
+    commands: Map[CommandName, Rule],
+    timeout: Seconds,
+    outputLimit: Bytes,
+    shell: os.Path,
+    remote: Option[Remote]
+) derives upickle.default.Reader
 
 /** A request: the command's name and the agent's arguments. */
 final case class Request(name: CommandName, args: Vector[CliWord])
+
+/** A command on a remote host that the request asks for: `ssh <host> <command>
+  * [<argument>...]`.
+  */
+final case class RemoteCall(host: RemoteHost, command: RemoteCommandName, args: Vector[CliWord]):
+  /** The command and its arguments, as the agent gave them. */
+  def words: Vector[CliWord] = CliWord(command.unwrap) +: args
+
+/** What agent-host-command does with a command on a remote host. */
+enum Verdict:
+  /** Runs `words` (the command, then its arguments) on the host.
+    *
+    * @param notes
+    *   Lines after the output, for example why an answer for the session was not
+    *   kept.
+    */
+  case Run(words: Vector[CliWord], notes: Vector[Message])
+
+  case Refuse(why: Message)
+
+/** The answer of the user, with the word that the dialog prints. */
+enum SshAnswer(val word: String):
+  /** Only this command. */
+  case Deny extends SshAnswer("deny")
+
+  /** This command on this host, until the session ends. */
+  case DenySession extends SshAnswer("deny-session")
+
+  /** This command on this host, also in the later sessions of this agent and profile. */
+  case DenyAlways extends SshAnswer("deny-always")
+
+  case AllowOnce extends SshAnswer("allow-once")
+
+  /** This command on this host, until the session ends. */
+  case AllowSession extends SshAnswer("allow-session")
+
+  /** The rule of the editor, also in the later sessions of this agent and profile. */
+  case AllowAlways extends SshAnswer("allow-always")
+
+/** What agent-host-command needs for a command on a remote host, besides `Remote`.
+  *
+  * @param hosts
+  *   The hosts of the session (`RemoteSsh.hostsEnvVar`).
+  * @param sessionRules
+  *   The file of the answers "for this session" (`RemoteSsh.sessionRulesEnvVar`).
+  *   None: such an answer applies to this command only.
+  */
+final case class RemoteSession(hosts: Vector[RemoteHost], sessionRules: Option[os.Path])
 
 /** What the agent gets.
   *
@@ -146,7 +275,7 @@ object Main:
     * value, `Some(ValueMode.NoValue)` when it does not (or the value is attached), and
     * `None` when a letter is not allowed.
     */
-  def checkShortGroup(rule: Rule, chars: List[Char]): Option[ValueMode] = chars match
+  def checkShortGroup(rule: ArgRule, chars: List[Char]): Option[ValueMode] = chars match
     case Nil => Some(ValueMode.NoValue)
 
     case c :: rest =>
@@ -156,7 +285,7 @@ object Main:
       else None
 
   /** Checks `args` after the verb against `rule`'s option allowlist and `positional`. */
-  def checkArgs(name: CommandName, rule: Rule, args: List[CliWord], mode: AfterVerb): Either[Message, Unit] =
+  def checkArgs(name: CommandName, rule: ArgRule, args: List[CliWord], mode: AfterVerb): Either[Message, Unit] =
     args match
       case Nil => Right(())
 
@@ -190,7 +319,7 @@ object Main:
         else checkArgs(name, rule, rest, AfterVerb.AsGiven)
 
   /** Whether `rule` allows `args`. */
-  def check(name: CommandName, rule: Rule, args: Vector[CliWord]): Either[Message, Unit] =
+  def check(name: CommandName, rule: ArgRule, args: Vector[CliWord]): Either[Message, Unit] =
     val verbOk = rule.verbs.forall(verbs => args.headOption.exists(verbs.contains))
     if !verbOk then
       val verbs = rule.verbs.toVector.flatten.map(_.unwrap).mkString(", ")
@@ -199,8 +328,8 @@ object Main:
       val rest = args.toList.drop(if rule.verbs.isDefined then 1 else 0)
       checkArgs(name, rule, rest, rule.endOfOptions)
 
-  /** Runs `program` (of `rule`) with `args`, with its output into a temporary file. */
-  def run(config: Config, name: CommandName, program: os.Path, rule: Rule, args: Vector[CliWord]): IO[Answer] =
+  /** Runs `words` (the program first), with its output into a temporary file. */
+  def run(config: Config, name: CommandName, words: Vector[CliWord]): IO[Answer] =
     IO.blocking(os.temp(prefix = "agent-host-command-", perms = "rw-------"))
       .bracket { file =>
         // The file size limit of `ulimit -f`, in blocks of 512 bytes (POSIX): a write
@@ -213,9 +342,7 @@ object Main:
           "ulimit -f \"$1\" && shift && exec \"$@\"",
           "agent-host-command",
           show"$blocks",
-          program,
-          rule.fixedArgs.map(_.unwrap),
-          rule.programArgs(args).map(_.unwrap)
+          words.map(_.unwrap)
         )
         val out = os.PathAppendRedirect(file)
         Proc
@@ -241,22 +368,231 @@ object Main:
     val separator = if output.isEmpty || output.endsWith("\n") || answer.notes.isEmpty then "" else "\n"
     show"${answer.status}\n" + output + separator + answer.notes.map(n => show"$n\n").mkString
 
-  def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
-    val config = Service.parseConfig[Config](command, cliArgs).await
-    val bytes = IO.blocking(System.in.readNBytes(requestLimit + 1)).liftToScript.await
+  /** The answer to a command of the list on this machine. */
+  def local(config: Config, request: Request): IO[Answer] =
     val allowed = for
-      request <- parseRequest(bytes)
       rule <- config.commands.get(request.name).toRight(msg"${request.name} is not a command of the sandbox.")
-      _ <- check(request.name, rule, request.args)
-    yield (request, rule)
-    val answer = allowed match
-      case Left(reason) => Answer(refused, Stdout(""), Vector(reason))
-      case Right((request, rule)) =>
-        Files.existing(rule.program).liftToScript.await.headOption match
-          case Some(program) => run(config, request.name, program, rule, request.args).liftToScript.await
+      _ <- check(request.name, rule.args, request.args)
+    yield rule
+    allowed match
+      case Left(reason) => IO.pure(Answer(refused, Stdout(""), Vector(reason)))
 
-          case None =>
-            Answer(refused, Stdout(""), Vector(msg"${request.name}: this system has none of ${rule.program.mkString(", ")}."))
+      case Right(rule) =>
+        Files.existing(rule.program).flatMap(found =>
+          found.headOption match
+            case Some(program) =>
+              val words = CliWord.of(program) ++ rule.args.fixedArgs ++ rule.args.programArgs(request.args)
+              run(config, request.name, words)
+
+            case None =>
+              IO.pure(Answer(refused, Stdout(""), Vector(msg"${request.name}: this system has none of ${rule.program.mkString(", ")}.")))
+        )
+
+  /** The name that the agent types for a command on a remote host. */
+  val ssh: CommandName = CommandName("ssh")
+
+  /** The command on a remote host of `request`: `ssh <host> <command> [<argument>...]`,
+    * with a host of `hosts`. The agent gives the command and each argument as a word
+    * of its own: one text with spaces (`ssh host "systemctl status x"`) is not the name
+    * of a command.
+    */
+  def parseRemote(request: Request, hosts: Vector[RemoteHost]): Either[Message, RemoteCall] =
+    val known = hosts.map(_.host.unwrap).mkString(", ")
+    request.args match
+      case _ if request.name != ssh => Left(msg"${request.name} is not a command of the sandbox.")
+
+      case _ if request.args.exists(_.unwrap.exists(_.isControl)) =>
+        Left(msg"$ssh: an argument has a control character (for example, a new line). The sandbox does not send it to the host.")
+
+      case host +: command +: args =>
+        for
+          remote <- hosts
+            .find(_.host.unwrap == host.unwrap)
+            .toRight(msg"$ssh: $host is not a host of --ssh-ro-linux or --ssh-ro-macos of this session (the hosts: $known).")
+          name <- RemoteCommandName
+            .parse(command.unwrap)
+            .leftMap(_ =>
+              msg"$ssh: $command is not the name of a command. Give the command and each argument as a word of its own: `ssh ${host} systemctl status <unit>`, not `ssh ${host} 'systemctl status <unit>'`."
+            )
+        yield RemoteCall(remote, name, args)
+
+      case _ => Left(msg"$ssh: give a host and a command: `ssh <host> <command> [<argument>...]` (the hosts: $known).")
+
+  /** The read-only command of `call`, with its fixed arguments, when the rules of the
+    * host's system allow it. Else why not.
+    */
+  def readOnly(remote: Remote, call: RemoteCall): Either[Message, Vector[CliWord]] =
+    val name = CommandName(call.command.unwrap)
+    for
+      rule <- remote.rules
+        .of(call.host.platform)
+        .get(name)
+        .toRight(msg"$ssh: ${call.command} is not a read-only command of ${call.host.platform}.")
+      _ <- check(name, rule, call.args)
+    yield CliWord(call.command.unwrap) +: (rule.fixedArgs ++ rule.programArgs(call.args))
+
+  /** The rule that covers only `call` on its host. */
+  def exactRule(answer: RuleAnswer, call: RemoteCall): SshRule =
+    SshRule(answer, SshHosts.Only(call.host.host), SshPattern(call.command, call.args.map(PatternWord.Literal(_))))
+
+  /** Whether the line of [[exactRule]] covers only `call`: a word `*` or `**` of the
+    * agent's would be a wildcard in the saved line.
+    */
+  def exactlySaved(call: RemoteCall): Boolean = !call.args.exists(a => a.unwrap == "*" || a.unwrap == "**")
+
+  /** The first word of `dialog`'s output. Unknown words deny. */
+  def dialogAnswer(output: Stdout): SshAnswer =
+    output.unwrap.linesIterator
+      .nextOption()
+      .map(_.trim)
+      .flatMap(word => SshAnswer.values.find(_.word == word))
+      .getOrElse(SshAnswer.Deny)
+
+  /** Asks the user about `call`. A dialog that fails denies. */
+  def ask(approval: SshApproval, dialog: SshDialog, call: RemoteCall): IO[SshAnswer] =
+    val host = call.host.host
+    val title = show"${approval.name}: ssh $host"
+    val body = show"""The agent asks to run this command on $host, as your user there:
+                     |
+                     |${CommandLine.of(call.words.map(_.unwrap))}
+                     |
+                     |It is not a read-only command of the sandbox, and it can change $host or send data from it. "Allow once" runs only this command. The answers for this session cover this command on $host until the session ends. "Always" applies to all sessions of ${approval.instance}. "Always allow" then asks for the rule: you can change the arguments to * (any one word) or ** (at the end: any words), and the host to * (all hosts).""".stripMargin
+    Proc
+      .output(os.proc(dialog.program, dialog.timeout.unwrap.toString, title, body), os.root, stdin = os.Pipe)
+      .map((status, out) => if status.isSuccess then dialogAnswer(out) else SshAnswer.Deny)
+      .handleError(_ => SshAnswer.Deny)
+
+  /** Asks the user for the rule of "Always allow" for `call`. None: no rule. */
+  def askRule(approval: SshApproval, dialog: SshDialog, call: RemoteCall): IO[Either[Message, SshRule]] =
+    val host = call.host.host
+    val start = SshRule.editorText(host, call.command, call.args)
+    val title = show"${approval.name}: always allow on $host"
+    val body = show"The rule that you always allow, in all sessions of ${approval.instance}: the host (or * for all hosts), the command, then its arguments. * is any one word, and ** (only at the end) is any words. The rule must cover the agent's command."
+    Proc
+      .output(os.proc(dialog.pathEditor, dialog.timeout.unwrap.toString, title, body, start.unwrap), os.root, stdin = os.Pipe)
+      .map((status, out) =>
+        if !status.isSuccess || out.unwrap.trim.isEmpty then Left(msg"$ssh: the user gave no rule. Thus the command did not run.")
+        else SshRule.fromEditor(CommandLine(out.unwrap.trim), host, call.command, call.args)
+      )
+      .handleError(_ => Left(msg"$ssh: the editor of the rule failed. Thus the command did not run."))
+
+  /** Saves `rule` in `file`, and gives a note when that fails. */
+  def keep(file: os.Path, rule: SshRule): IO[Vector[Message]] =
+    SshRule
+      .save(file, rule)
+      .as(Vector.empty[Message])
+      .handleError(e => Vector(msg"$ssh: the answer is not saved in $file: ${String.valueOf(e.getMessage)}."))
+
+  /** Saves the answer `answer` for the session: in `session.sessionRules`, when the line
+    * covers only `call`. Else it gives a note: the answer covers only this command.
+    */
+  def keepForSession(session: RemoteSession, answer: RuleAnswer, call: RemoteCall): IO[Vector[Message]] =
+    session.sessionRules match
+      case Some(file) if exactlySaved(call) => keep(file, exactRule(answer, call))
+
+      case Some(_) | None => IO.pure(Vector(msg"$ssh: the answer for the session covers only this command."))
+
+  /** What the user's answer to `call` does. */
+  def answered(remote: Remote, dialog: SshDialog, session: RemoteSession, call: RemoteCall): IO[Verdict] =
+    val approval = remote.approval
+    val host = call.host.host
+    ask(approval, dialog, call).flatMap {
+      case SshAnswer.Deny => IO.pure(Verdict.Refuse(msg"$ssh: the user denied this command on $host."))
+
+      case SshAnswer.DenySession =>
+        keepForSession(session, RuleAnswer.Deny, call).as(
+          Verdict.Refuse(msg"$ssh: the user denied this command on $host for this session.")
+        )
+
+      case SshAnswer.DenyAlways =>
+        keep(approval.saved, exactRule(RuleAnswer.Deny, call)).as(
+          Verdict.Refuse(msg"$ssh: the user always denies this command on $host.")
+        )
+
+      case SshAnswer.AllowOnce => IO.pure(Verdict.Run(call.words, Vector.empty))
+
+      case SshAnswer.AllowSession => keepForSession(session, RuleAnswer.Allow, call).map(Verdict.Run(call.words, _))
+
+      case SshAnswer.AllowAlways =>
+        askRule(approval, dialog, call).flatMap {
+          case Left(why) => IO.pure(Verdict.Refuse(why))
+
+          case Right(rule) => keep(approval.saved, rule).map(Verdict.Run(call.words, _))
+        }
+    }
+
+  /** The rules of the Nix settings, of the saved answers and of the session. */
+  def rules(approval: SshApproval, session: RemoteSession): IO[Vector[SshRule]] =
+    (SshRule.readFile(approval.saved), session.sessionRules.traverse(SshRule.readFile).map(_.toVector.flatten))
+      .mapN(approval.rules ++ _ ++ _)
+
+  /** What agent-host-command does with `call`: see the header of this file. One dialog
+    * at a time: the lock serializes them, and after it, the rules can have an answer of
+    * the dialog before.
+    */
+  def decide(remote: Remote, session: RemoteSession, call: RemoteCall): IO[Verdict] =
+    val approval = remote.approval
+    val host = call.host.host
+    def byRules(all: Vector[SshRule]): Option[Verdict] =
+      SshRule.decide(all, host, call.command, call.args) match
+        case Some(RuleAnswer.Deny) => Some(Verdict.Refuse(msg"$ssh: a rule of programs.agent-sandbox.approvals.ssh denies this command on $host."))
+
+        case decided =>
+          readOnly(remote, call) match
+            case Right(words) => Some(Verdict.Run(words, Vector.empty))
+
+            case Left(_) =>
+              decided match
+                case Some(RuleAnswer.Allow) => Some(Verdict.Run(call.words, Vector.empty))
+
+                case Some(RuleAnswer.Deny) | None => None
+    rules(approval, session).flatMap(all =>
+      byRules(all) match
+        case Some(verdict) => IO.pure(verdict)
+
+        case None =>
+          approval.dialog match
+            case None =>
+              IO.pure(Verdict.Refuse(readOnly(remote, call).left.getOrElse(msg"$ssh: no rule allows this command.") + " No rule allows it, and the dialog is off (programs.agent-sandbox.approvals.ssh.enable)."))
+
+            case Some(dialog) =>
+              Files.exclusiveLock(approval.saved / os.up / "ssh-approve.lock").use(_ =>
+                rules(approval, session).flatMap(again =>
+                  byRules(again) match
+                    case Some(verdict) => IO.pure(verdict)
+
+                    case None => answered(remote, dialog, session, call)
+                )
+              )
+    )
+
+  /** The answer to a request for a command on a remote host. */
+  def remoteAnswer(config: Config, remote: Remote, request: Request): IO[Answer] = async[IO] {
+    val hosts = RemoteSsh.fromEnv.await
+    val sessionRules = IO(sys.env.get(RemoteSsh.sessionRulesEnvVar.unwrap).filter(_.startsWith("/")).map(os.Path(_))).await
+    val call = hosts.flatMap(parseRemote(request, _))
+    call match
+      case Left(why) => Answer(refused, Stdout(""), Vector(why))
+
+      case Right(c) =>
+        decide(remote, RemoteSession(hosts.getOrElse(Vector.empty), sessionRules), c).await match
+          case Verdict.Refuse(why) => Answer(refused, Stdout(""), Vector(why))
+
+          case Verdict.Run(words, notes) =>
+            val command = RemoteSsh.sshWords(remote.ssh, c.host.host, CommandLine.ofAllQuoted(words))
+            val answer = run(config, ssh, command).await
+            answer.copy(notes = notes ++ answer.notes)
+  }
+
+  def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
+    val config = Service.parseUserConfig[Config](command, cliArgs).await
+    val bytes = IO.blocking(System.in.readNBytes(requestLimit + 1)).liftToScript.await
+    val answer = (parseRequest(bytes), config.remote) match
+      case (Left(reason), _) => Answer(refused, Stdout(""), Vector(reason))
+
+      case (Right(request), Some(remote)) => remoteAnswer(config, remote, request).liftToScript.await
+
+      case (Right(request), None) => local(config, request).liftToScript.await
     Output.plain.print(render(answer)).liftToScript.await
     ExitCode.Success
   }

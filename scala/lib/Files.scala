@@ -139,6 +139,15 @@ object Files:
     os.write.append(file, text)
   }
 
+  /** Adds `text` at the end of `file`. Makes the file with mode 0600, and the missing
+    * directories above it with mode 0700.
+    */
+  def appendPrivate(file: os.Path, text: String): IO[Unit] = IO.blocking {
+    os.makeDir.all(file / os.up, perms = "rwx------")
+    if !os.exists(file, followLinks = false) then os.write(file, text, perms = "rw-------")
+    else os.write.append(file, text)
+  }
+
   /** A process output that appends each line to `file` (with `pid` in brackets) and
     * writes it to stderr.
     */

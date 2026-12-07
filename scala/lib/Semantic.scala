@@ -4,7 +4,8 @@
 package agentsandbox.lib
 
 import cats.Show
-import yantl.Newtype
+import scala.util.matching.Regex
+import yantl.{Newtype, Validator, ValidatorRule}
 
 /** A newtype over text, shown as it is (cats' Show, for `show"..."`) and read and
   * written by upickle as a JSON string.
@@ -48,3 +49,30 @@ type Help = Help.Type
   */
 object Secret extends Newtype.WithoutValidationOf[String]
 type Secret = Secret.Type
+
+/** The error of a [[MatchingText]]: `text` is not `what`, because it does not match
+  * `pattern`.
+  */
+final case class NotMatching(text: String, what: Noun, pattern: String) derives CanEqual:
+  override def toString: String = text + " is not " + what.unwrap + ": it must match " + pattern + "."
+
+/** A newtype over text that must match `pattern` (all of it): a name that goes into a
+  * command line or a file. `what` names it in the error.
+  */
+abstract class MatchingText(pattern: Regex, what: Noun)
+    extends Newtype.ValidatedOf(
+      Validator.of(
+        ValidatorRule.of[String, NotMatching](text =>
+          Option.when(!pattern.matches(text))(NotMatching(text, what, pattern.regex))
+        )
+      )
+    ):
+  given Show[Type] = Show.show(_.unwrap)
+
+  /** upickle reads only a text that matches: the settings fail with the error. */
+  given upickle.default.ReadWriter[Type] = upickle.default
+    .readwriter[String]
+    .bimap(_.unwrap, text => parse(text).fold(why => throw IllegalArgumentException(why.unwrap), identity))
+
+  /** `text` as this newtype, or why it is not. */
+  def parse(text: String): Either[Message, Type] = make.asString(text).left.map(Message(_))

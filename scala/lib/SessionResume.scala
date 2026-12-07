@@ -70,13 +70,20 @@ object SessionResume:
   /** Environment variable passing the outer command prefix from `agent-mode` to the inner runner. */
   val prefixEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_RESUME_PREFIX")
 
-  /** The outer command words for `<agent>-mode <mode>` with the flags of `variant` and
-    * any `--ro`/`--rw` flags.
+  /** The outer command words for `<agent>-mode <mode>` with the flags of `variant`, any
+    * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-ro-linux`,
+    * `--ssh-ro-macos`).
     */
-  def modePrefix(agent: CommandName, variant: ModeVariant, extraDirs: ExtraDirInputs): Vector[CliWord] =
+  def modePrefix(
+      agent: CommandName,
+      variant: ModeVariant,
+      extraDirs: ExtraDirInputs,
+      remoteHosts: Vector[RemoteHost]
+  ): Vector[CliWord] =
     Vector(CliWord(show"$agent-mode"), CliWord(variant.mode.show)) ++ variant.words ++
       extraDirs.readOnly.flatMap(d => Vector(CliWord("--ro"), CliWord(d.unwrap))) ++
-      extraDirs.readWrite.flatMap(d => Vector(CliWord("--rw"), CliWord(d.unwrap))) :+
+      extraDirs.readWrite.flatMap(d => Vector(CliWord("--rw"), CliWord(d.unwrap))) ++
+      RemoteSsh.words(remoteHosts) :+
       CliWord("--")
 
   /** Environment encoding `words` in [[prefixEnvVar]]. */

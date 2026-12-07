@@ -430,9 +430,10 @@ final case class HelpRow(term: Help, text: Help)
 /** What agent-mode does. */
 enum Action:
   /** Start the agent in `mode` with the flags `flags`, with extra `--ro`/`--rw`
-    * directories. The agent gets the words after `--`.
+    * directories, and the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`. The agent
+    * gets the words after `--`.
     */
-  case Start(mode: ModeName, flags: Vector[FlagName], extraDirs: ExtraDirInputs)
+  case Start(mode: ModeName, flags: Vector[FlagName], extraDirs: ExtraDirInputs, remoteHosts: Vector[RemoteHost])
 
   /** Show the exact access of `mode` with the flags `flags`. None: of all modes without
     * flags, or of the mode `sandbox` with flags.
@@ -555,6 +556,10 @@ object Main:
     val options = table(
       Vector(
         HelpRow(Help("--ro <dir>, --rw <dir>"), Help("Add read-only or read-write access to an extra directory for this session. Give them before `--`.")),
+        HelpRow(
+          Help("--ssh-ro-linux <host>, --ssh-ro-macos <host>"),
+          Help("Let the agent run read-only commands on this host over ssh (`ssh <host> systemctl status <unit>`), with your ssh settings. Other commands ask you first. Not with the home mode or --offline.")
+        ),
         HelpRow(Help("--details [<mode>]"), Help("Show the exact paths, domains and commands of each mode, or of one mode with its flags."))
       )
     )
@@ -591,7 +596,8 @@ object Main:
     val start = (
       Opts.argument[ModeName]()(using mode.argument).withDefault(ModeName.sandbox),
       flags,
-      DirPolicy.extraDirOpts
+      DirPolicy.extraDirOpts,
+      RemoteSsh.opts
     ).mapN(Action.Start.apply)
     val details = (
       Opts
@@ -671,11 +677,14 @@ object Main:
     val SplitArgs(own, agentArgs) = CliArgs.split(cliArgs)
     val WithSettings(config, args) = Service.parseWithSettings(readConfig, commandFor, own).await
     args.action match
-      case Action.Start(m, flags, extraDirs) =>
+      case Action.Start(m, flags, extraDirs, remoteHosts) =>
         val chosen = (m, config.unsandboxed) match
           case (ModeName.unsandboxed, Unsandboxed.On(p)) =>
             noFlagsUnsandboxed(flags).await
             failUnless(!extraDirs.nonEmpty)(msg"--ro and --rw cannot be used with unsandboxed mode.").await
+            failUnless(remoteHosts.isEmpty)(
+              msg"--ssh-ro-linux and --ssh-ro-macos cannot be used with unsandboxed mode: it has all of ssh already."
+            ).await
             Chosen(p, None, ModeVariant(m, Vector.empty, Vector.empty))
 
           case _ =>
@@ -690,9 +699,9 @@ object Main:
             val home = IO(os.home).liftToScript.await
             val cwd = IO(os.pwd).liftToScript.await
             DirPolicy.extraDirsEnv(extraDirs, home, cwd).await
-        val resumeEnv = SessionResume.prefixEnv(SessionResume.modePrefix(config.name, chosen.variant, extraDirs))
+        val resumeEnv = SessionResume.prefixEnv(SessionResume.modePrefix(config.name, chosen.variant, extraDirs, remoteHosts))
         val flagsEnv = ModeFlagsEnv.env(chosen.variant.added)
-        val env = Env(extraEnv.unwrap ++ resumeEnv.unwrap ++ flagsEnv.unwrap)
+        val env = Env(extraEnv.unwrap ++ resumeEnv.unwrap ++ flagsEnv.unwrap ++ RemoteSsh.env(remoteHosts).unwrap)
         Proc.exec(CommandWords(Vector(chosen.program.toString) ++ agentArgs.unwrap), env = env).await
 
       case Action.Details(only, flags) =>

@@ -4,8 +4,8 @@
 # them. Each only shows the system: on Linux, the sandbox's own PID and network
 # namespaces hide the user's processes and the host's network, and the sandbox has no
 # D-Bus. On macOS, Seatbelt lets the agent see only its own processes. Linux and macOS
-# have different commands (`linux`, `darwin`). Review this file to see what such an
-# agent can do outside the sandbox.
+# have different commands (`linuxRules`, `darwinRules`). Review this file to see what
+# such an agent can do outside the sandbox.
 #
 # Each command runs as the user, without sudo. Thus each rule uses allowlists: only the
 # listed verbs, options and value options can run. This blocks what the user can do
@@ -17,7 +17,10 @@
 # With `programs.agent-sandbox.allowSuspend`, every sandbox also gets `systemctl suspend`
 # on Linux or `pmset sleepnow` on macOS (`programs.agent-sandbox.withSuspend`). A mode with `ssh` hosts (modes.nix) gets
 # `ssh <host> <command>` (`programs.agent-sandbox.sshCommands`): this command changes
-# the host, thus such a mode has a higher danger. See docs/agent-sandbox.md.
+# the host, thus such a mode has a higher danger. A session with the flags
+# `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` gets `ssh <host> <command>` with
+# only the commands of `linuxRules` or `darwinRules` without a question
+# (`programs.agent-sandbox.remoteSystemCommands`). See docs/agent-sandbox.md.
 {
   config,
   lib,
@@ -42,8 +45,69 @@ let
 
   optionName = types.strMatching "--?[A-Za-z0-9][A-Za-z0-9-]*";
 
+  # The rule of a command's arguments, without the program: a command of a remote
+  # host (`remoteSystemCommands`) has no local program.
+  argOptions = {
+    fixedArgs = lib.mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      description = "The arguments before the agent's.";
+    };
+
+    verbs = lib.mkOption {
+      type = types.nullOr (types.listOf (types.strMatching "[a-z][a-z0-9-]*"));
+      default = null;
+
+      description = ''
+        When set, the agent's first argument must be one of these. Then `positional`
+        does not apply to that argument.
+      '';
+    };
+
+    options = lib.mkOption {
+      type = types.listOf optionName;
+      default = [ ];
+
+      description = ''
+        The options without a value that the agent can give, by their exact form
+        (`--user`, `-a`, `-br`). No getopt prefix abbreviations.
+      '';
+    };
+
+    valueOptions = lib.mkOption {
+      type = types.listOf optionName;
+      default = [ ];
+
+      description = ''
+        The options with a value that the agent can give, by their exact form
+        (`--output`, `-o`). With `=value` or an attached short-option value (`-n50`),
+        the value stays in the same word. Otherwise, the next argument is the value
+        only when it does not start with `-`.
+      '';
+    };
+
+    positional = lib.mkOption {
+      type = types.bool;
+      default = true;
+      description = "Whether the agent can give arguments that are not options.";
+    };
+
+    endOfOptions = lib.mkOption {
+      type = types.bool;
+      default = false;
+
+      description = ''
+        Whether `--` comes after the verb (before all of the agent's arguments,
+        without `verbs`). Then the program does not read the agent's other arguments
+        as options.
+      '';
+    };
+  };
+
+  argRule = types.submodule { options = argOptions; };
+
   rule = types.submodule {
-    options = {
+    options = argOptions // {
       program = lib.mkOption {
         type = types.coercedTo (types.strMatching "/.+") lib.singleton (
           types.nonEmptyListOf (types.strMatching "/.+")
@@ -54,72 +118,19 @@ let
           that exists.
         '';
       };
-
-      fixedArgs = lib.mkOption {
-        type = types.listOf types.str;
-        default = [ ];
-        description = "The arguments before the agent's.";
-      };
-
-      verbs = lib.mkOption {
-        type = types.nullOr (types.listOf (types.strMatching "[a-z][a-z0-9-]*"));
-        default = null;
-
-        description = ''
-          When set, the agent's first argument must be one of these. Then `positional`
-          does not apply to that argument.
-        '';
-      };
-
-      options = lib.mkOption {
-        type = types.listOf optionName;
-        default = [ ];
-
-        description = ''
-          The options without a value that the agent can give, by their exact form
-          (`--user`, `-a`, `-br`). No getopt prefix abbreviations.
-        '';
-      };
-
-      valueOptions = lib.mkOption {
-        type = types.listOf optionName;
-        default = [ ];
-
-        description = ''
-          The options with a value that the agent can give, by their exact form
-          (`--output`, `-o`). With `=value` or an attached short-option value (`-n50`),
-          the value stays in the same word. Otherwise, the next argument is the value
-          only when it does not start with `-`.
-        '';
-      };
-
-      positional = lib.mkOption {
-        type = types.bool;
-        default = true;
-        description = "Whether the agent can give arguments that are not options.";
-      };
-
-      endOfOptions = lib.mkOption {
-        type = types.bool;
-        default = false;
-
-        description = ''
-          Whether `--` comes after the verb (before all of the agent's arguments,
-          without `verbs`). Then the program does not read the agent's other arguments
-          as options.
-        '';
-      };
     };
   };
 
-  # systemctl without its verbs or options: the parts that every sandbox shares.
-  systemctl = {
-    program = systemdPrograms "systemctl";
+  # systemctl without its program, verbs or options: the parts that every rule of it
+  # shares, also on a remote host.
+  systemctlArgs.fixedArgs = [
+    "--no-pager"
+    "--no-ask-password"
+  ];
 
-    fixedArgs = [
-      "--no-pager"
-      "--no-ask-password"
-    ];
+  # systemctl on this machine, without its verbs or options.
+  systemctl = systemctlArgs // {
+    program = systemdPrograms "systemctl";
   };
 
   # pmset on macOS: only `sleepnow`, with `programs.agent-sandbox.allowSuspend`.
@@ -174,8 +185,8 @@ let
     );
 
   # The commands of Linux: systemd, procps, iproute2 and util-linux.
-  linux = {
-    systemctl = systemctl // {
+  linuxRules = {
+    systemctl = systemctlArgs // {
       # Only the verbs that show. Not `start`, `stop`, `reboot`, ...: polkit lets the
       # user of the active session do some of them without a password. Not
       # `show-environment`: with `--user`, it can show session tokens. `suspend` only
@@ -239,7 +250,6 @@ let
     };
 
     journalctl = {
-      program = systemdPrograms "journalctl";
       fixedArgs = [ "--no-pager" ];
 
       # Only read-only query and format options. Not options that write (`--cursor-file`,
@@ -306,7 +316,6 @@ let
     # option, and the BSD option `e` shows the environment of the processes, which can
     # have tokens.
     ps = {
-      program = lib.getExe' pkgs.procps "ps";
       positional = false;
 
       options = [
@@ -365,7 +374,6 @@ let
     # The changes need root. Only display and family options: not `-b`/`-batch`, which
     # reads commands from a file and shows its lines in errors.
     ip = {
-      program = lib.getExe' pkgs.iproute2 "ip";
 
       options = [
         "-4"
@@ -419,7 +427,6 @@ let
     # Only display and protocol options: not `--filter`/`-F` (reads a file),
     # `--diag`/`-D` (writes a file) or `--kill`/`-K` (closes sockets).
     ss = {
-      program = lib.getExe' pkgs.iproute2 "ss";
 
       options = [
         "-n"
@@ -470,7 +477,6 @@ let
     };
 
     df = {
-      program = lib.getExe' pkgs.coreutils "df";
 
       options = [
         "-a"
@@ -504,7 +510,6 @@ let
 
     # Only query and format options: not `--tab-file`/`-F`, which reads a file.
     findmnt = {
-      program = lib.getExe' pkgs.util-linux "findmnt";
 
       options = [
         "-a"
@@ -564,7 +569,6 @@ let
     };
 
     lsblk = {
-      program = lib.getExe' pkgs.util-linux "lsblk";
 
       options = [
         "-a"
@@ -622,7 +626,6 @@ let
     };
 
     free = {
-      program = lib.getExe' pkgs.procps "free";
       positional = false;
 
       options = [
@@ -658,7 +661,6 @@ let
     };
 
     uptime = {
-      program = lib.getExe' pkgs.procps "uptime";
       positional = false;
 
       options = [
@@ -676,13 +678,25 @@ let
     };
   };
 
+  # The programs of `linuxRules` on this machine. systemctl's is in `systemctl`.
+  linuxPrograms = {
+    journalctl = systemdPrograms "journalctl";
+    ps = lib.getExe' pkgs.procps "ps";
+    ip = lib.getExe' pkgs.iproute2 "ip";
+    ss = lib.getExe' pkgs.iproute2 "ss";
+    df = lib.getExe' pkgs.coreutils "df";
+    findmnt = lib.getExe' pkgs.util-linux "findmnt";
+    lsblk = lib.getExe' pkgs.util-linux "lsblk";
+    free = lib.getExe' pkgs.procps "free";
+    uptime = lib.getExe' pkgs.procps "uptime";
+  };
+
   # The commands of macOS: the system's own programs, because they match the running
   # system (launchd, the unified log) and nixpkgs does not have most of them.
-  darwin = {
+  darwinRules = {
     # Only the verbs that show. Not `bootstrap`, `kickstart`, `kill`, `enable`, ...: the
     # user can start and stop the services of the gui domain without a password.
     launchctl = {
-      program = "/bin/launchctl";
 
       verbs = [
         "print"
@@ -703,7 +717,6 @@ let
     # listed options: a word without a dash, `--archive` and `--file` name a log
     # archive.
     log = {
-      program = "/usr/bin/log";
 
       verbs = [
         "show"
@@ -749,7 +762,6 @@ let
     # environment of the processes, which can have tokens. macOS's ps also reads a word
     # without a dash as options (`ps aux`), thus `positional` is false.
     ps = {
-      program = "/bin/ps";
       positional = false;
 
       options = [
@@ -788,7 +800,6 @@ let
     # The open files and the sockets of the user's processes (`lsof -iTCP
     # -sTCP:LISTEN`), as ss on Linux.
     lsof = {
-      program = "/usr/sbin/lsof";
 
       options = [
         "-n"
@@ -812,7 +823,6 @@ let
 
     # The changes need root.
     ifconfig = {
-      program = "/sbin/ifconfig";
 
       options = [
         "-a"
@@ -826,7 +836,6 @@ let
     };
 
     netstat = {
-      program = "/usr/sbin/netstat";
 
       options = [
         "-a"
@@ -850,7 +859,6 @@ let
     };
 
     df = {
-      program = "/bin/df";
 
       options = [
         "-a"
@@ -873,7 +881,6 @@ let
     # Only the verbs that show. The others change disks, and the user can do some of
     # them without a password (`unmount`, `eject`).
     diskutil = {
-      program = "/usr/sbin/diskutil";
 
       verbs = [
         "list"
@@ -887,18 +894,15 @@ let
     };
 
     vm_stat = {
-      program = "/usr/bin/vm_stat";
       positional = false;
       options = [ "-a" ];
     };
 
     uptime = {
-      program = "/usr/bin/uptime";
       positional = false;
     };
 
     sw_vers = {
-      program = "/usr/bin/sw_vers";
       positional = false;
 
       options = [
@@ -909,6 +913,26 @@ let
       ];
     };
   };
+  # The programs of `darwinRules` on this machine.
+  darwinPrograms = {
+    launchctl = "/bin/launchctl";
+    log = "/usr/bin/log";
+    ps = "/bin/ps";
+    lsof = "/usr/sbin/lsof";
+    ifconfig = "/sbin/ifconfig";
+    netstat = "/usr/sbin/netstat";
+    df = "/bin/df";
+    diskutil = "/usr/sbin/diskutil";
+    vm_stat = "/usr/bin/vm_stat";
+    uptime = "/usr/bin/uptime";
+    sw_vers = "/usr/bin/sw_vers";
+  };
+
+  # The rules of `rules` (an attrset by name), each with its program in `programs`.
+  withPrograms = programs: rules: lib.mapAttrs (name: r: r // { program = programs.${name}; }) rules;
+
+  linux = withPrograms (linuxPrograms // { systemctl = systemctl.program; }) linuxRules;
+  darwin = withPrograms darwinPrograms darwinRules;
 in
 {
   options.programs.agent-sandbox.allowSuspend = lib.mkOption {
@@ -997,5 +1021,32 @@ in
     readOnly = true;
     description = "The commands of a mode with `system` (or the flag `--system`), by the name that the agent types.";
     default = if isDarwin then darwin else linux;
+  };
+
+  options.programs.agent-sandbox.remoteSystemCommands = lib.mkOption {
+    type = types.submodule {
+      options = {
+        linux = lib.mkOption { type = types.attrsOf argRule; };
+        darwin = lib.mkOption { type = types.attrsOf argRule; };
+      };
+    };
+
+    internal = true;
+    readOnly = true;
+
+    description = ''
+      The commands that `ssh <host> <command>` runs without a question on a host of
+      the flags `--ssh-ro-linux` (`linux`) and `--ssh-ro-macos` (`darwin`), by name:
+      the rules of `systemCommands` without their programs. The host finds the
+      program on its own PATH. Both are on each system: the machine of the agent and
+      the host can have different systems.
+    '';
+
+    # Never merge the two: the same option shows other data on the other system
+    # (`ps -e` shows the environment of the processes on macOS).
+    default = {
+      linux = linuxRules;
+      darwin = darwinRules;
+    };
   };
 }

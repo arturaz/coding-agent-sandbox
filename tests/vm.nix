@@ -1,6 +1,7 @@
 # A NixOS VM in which a user runs `agent-shell claude` (the package of standalone.nix,
 # no Home Manager), and vm.py checks what the sandbox shows and lets through. The
-# machine has an ssh server for a mode with ssh, and for git over ssh (`gitReadOnlyRepos`).
+# machine has an ssh server for a mode with ssh, for git over ssh (`gitReadOnlyRepos`),
+# and for read-only ssh (`--ssh-ro-linux`).
 {
   pkgs,
   mkAgentSandbox,
@@ -26,11 +27,14 @@ let
       # an HTTPS request, or the domain and the port of another connection).
       {
         # "Always allow" for always.test covers /a/**, the other paths only themselves.
+        # On a remote host, "Always allow" for `head` covers it with all arguments on all
+        # hosts.
         programs.agent-sandbox.approvals.pathEditor = pkgs.writeShellApplication {
           name = "test-approval-paths";
           text = ''
             case "$4" in
               /a/*) echo "/a/**" ;;
+              "ro-self head "*) echo "* head **" ;;
               *) echo "$4" ;;
             esac
           '';
@@ -96,6 +100,38 @@ let
               *) echo deny ;;
             esac
           '';
+        };
+      }
+
+      # Read-only ssh (`--ssh-ro-linux`) to the machine itself: a dialog that answers
+      # without a person, by the command in its text. vm.py reads what it asked. And
+      # rules in Nix: a deny rule wins over a read-only command.
+      {
+        programs.agent-sandbox.approvals.ssh.dialog = pkgs.writeShellApplication {
+          name = "test-ssh-approval-dialog";
+          text = ''
+            printf '%s\n' "$3" | sed -n 3p >> /tmp/ssh-approval-asked
+            case "$(printf '%s\n' "$3" | sed -n 3p)" in
+              "head "*) echo allow-always ;;
+              id) echo deny-always ;;
+              whoami) echo allow-once ;;
+              date) echo allow-session ;;
+              "uname -a") echo deny-session ;;
+              *) echo deny ;;
+            esac
+          '';
+        };
+
+        programs.agent-sandbox.approvals.ssh.rules.claude.ro-self = {
+          allow = [ [ "hostname" ] ];
+
+          deny = [
+            [
+              "df"
+              "-i"
+              "**"
+            ]
+          ];
         };
       }
 
@@ -237,13 +273,23 @@ pkgs.testers.runNixOSTest {
     imports = [ ../nix/nixos.nix ];
     users.users.alice.isNormalUser = true;
 
+    # A user on the ssh server whose shell is not a POSIX shell: it prints its own text
+    # for each command. `--ssh-ro-linux` refuses such a host.
+    users.users.bob = {
+      isNormalUser = true;
+
+      shell = (pkgs.writeShellScriptBin "not-a-posix-shell" "printf 'Linux\\nnot a POSIX shell\\n'") // {
+        shellPath = "/bin/not-a-posix-shell";
+      };
+    };
+
     environment.systemPackages = [
       commands
       pkgs.git
       pkgs.jdk_headless
     ];
 
-    # For the mode `remote`.
+    # For the mode `remote`, git over ssh and `--ssh-ro-linux`.
     services.openssh.enable = true;
 
     virtualisation.memorySize = 2048;

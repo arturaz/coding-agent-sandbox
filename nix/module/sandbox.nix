@@ -12,6 +12,9 @@
 #   (agent-host-command). With `system`, the commands that show the system: on Linux
 #   systemctl, journalctl, ps, ... (and `/var/log` read-only), and on macOS launchctl,
 #   log, ps, ... With `ssh`, `ssh <host> <command>`.
+# - the flags `--ssh-ro-linux <host>` and `--ssh-ro-macos <host>` of a session (not with
+#   network `api`): `ssh <host> <command>` with the read-only commands of
+#   host-commands.nix, and others after a dialog (`remoteCommands`).
 # - files `home`: it reads the user's home, but not `homeHidden` (sandbox-settings.nix).
 #   It reaches only the agent's own domains that do not send data to other persons,
 #   and writes only to its own home.
@@ -142,6 +145,7 @@ let
     clipboard = "clipboard.sock";
     sharedMcp = "shared-mcp.sock";
     dirApproval = "dir_approval.sock";
+    remoteCommand = "remote-command.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -293,43 +297,103 @@ let
   # How long a command outside the sandbox can run (agent-host-command).
   hostCommandTimeout = 30;
 
+  # The settings of each agent-host-command, without its commands.
+  hostCommandSettings = {
+    timeout = hostCommandTimeout;
+
+    # Enough for the journal of a unit. The agent reads all of it.
+    outputLimit = 4 * 1024 * 1024;
+    shell = lib.getExe pkgs.dash;
+    remote = null;
+  };
+
   # The socats wait longer than agent-host-command for its answer.
   hostCommandWait = hostCommandTimeout + 10;
 
-  # A command in the sandbox that runs outside it, with the same name (its `$0`). It
-  # sends its name and arguments to agent-host-command, and shows the answer: the
-  # exit status on the first line, then the output.
-  hostCommandClient = pkgs.writeShellApplication {
-    name = "agent-host-command-client";
-    runtimeInputs = [
-      pkgs.socat
-      pkgs.coreutils
-    ];
+  # For a command on a remote host (`remoteCommands`), agent-host-command can first
+  # show the dialog and then the editor of the pattern (approvals.nix), each at most
+  # `approvals.timeout`.
+  remoteCommandWait =
+    hostCommandWait + (if cfg.approvals.ssh.enable then 2 * cfg.approvals.timeout else 0);
 
-    text = ''
-      name=$(basename "$0")
-      printf '%s\0' "$name" "$@" | socat -t ${toString hostCommandWait} - UNIX-CONNECT:"$AGENT_SANDBOX_SOCKETS/${sockets.hostCommand}" | {
-        if ! IFS= read -r status || [[ ! "$status" =~ ^[0-9]+$ ]]; then
-          echo "$name: agent-host-command did not answer. ''${status:-}" >&2
-          cat >&2
-          exit 1
-        fi
-        cat
-        exit "$status"
-      }
-    '';
+  # A command in the sandbox that runs outside it, with the same name (its `$0`). It
+  # sends its name and arguments to agent-host-command on `socket`, and shows the
+  # answer: the exit status on the first line, then the output. socat waits `wait`
+  # seconds for the answer.
+  hostCommandClientOf =
+    { socket, wait }:
+    pkgs.writeShellApplication {
+      name = "agent-host-command-client";
+      runtimeInputs = [
+        pkgs.socat
+        pkgs.coreutils
+      ];
+
+      text = ''
+        name=$(basename "$0")
+        printf '%s\0' "$name" "$@" | socat -t ${toString wait} - UNIX-CONNECT:"$AGENT_SANDBOX_SOCKETS/${socket}" | {
+          if ! IFS= read -r status || [[ ! "$status" =~ ^[0-9]+$ ]]; then
+            echo "$name: agent-host-command did not answer. ''${status:-}" >&2
+            cat >&2
+            exit 1
+          fi
+          cat
+          exit "$status"
+        }
+      '';
+    };
+
+  hostCommandClient = hostCommandClientOf {
+    socket = sockets.hostCommand;
+    wait = hostCommandWait;
   };
+
+  remoteCommandClient = hostCommandClientOf {
+    socket = sockets.remoteCommand;
+    wait = remoteCommandWait;
+  };
+
+  # A directory with a link to `client` for each of `names`.
+  clientLinks =
+    client: names:
+    pkgs.runCommand "agent-host-commands" { } ''
+      mkdir -p "$out/bin"
+      for name in ${lib.escapeShellArgs names}; do
+        ln -s ${lib.getExe client} "$out/bin/$name"
+      done
+    '';
 
   # The directory of the commands in `commands` (an attrset by name), each a link to
   # hostCommandClient.
-  hostCommandBin =
-    commands:
-    pkgs.runCommand "agent-host-commands" { } ''
-      mkdir -p "$out/bin"
-      for name in ${lib.escapeShellArgs (lib.attrNames commands)}; do
-        ln -s ${lib.getExe hostCommandClient} "$out/bin/$name"
-      done
-    '';
+  hostCommandBin = commands: clientLinks hostCommandClient (lib.attrNames commands);
+
+  # The `ssh` of a session with `--ssh-ro-linux` or `--ssh-ro-macos` (`RemoteCommands`
+  # in agent-sandbox). It sends a command for a host of these flags
+  # (`AGENT_SANDBOX_SSH_RO_HOSTS`, from agent-sandbox) to the socket of
+  # `remoteCommands`. It sends a command for another host to the socket of the mode's
+  # `ssh` hosts (modes.nix), when the session has it. Each agent-host-command checks
+  # the host again: this command only chooses the socket.
+  remoteSsh =
+    let
+      remote = clientLinks remoteCommandClient [ "ssh" ];
+      local = clientLinks hostCommandClient [ "ssh" ];
+    in
+    pkgs.writeShellApplication {
+      name = "ssh";
+
+      text = ''
+        IFS=' ' read -r -a hosts <<<"''${AGENT_SANDBOX_SSH_RO_HOSTS:-}"
+        for host in "''${hosts[@]}"; do
+          if [ "''${1:-}" = "$host" ]; then
+            exec ${remote}/bin/ssh "$@"
+          fi
+        done
+        if [ -S "$AGENT_SANDBOX_SOCKETS/${sockets.hostCommand}" ]; then
+          exec ${local}/bin/ssh "$@"
+        fi
+        exec ${remote}/bin/ssh "$@"
+      '';
+    };
 
   # Linux: when the sandbox stops (`setpriv --pdeathsig` sends TERM), removes each of
   # its arguments that is an empty directory (`projectFixedDirs`). rmdir removes only
@@ -551,6 +615,10 @@ let
           ++ lib.mapAttrsToList (
             name: h: "ssh ${name}: any command as ${h.user}@${h.host}:${toString h.port}, with the key ${h.key}"
           ) sshHosts;
+
+        f-remote =
+          lib.optional (!apiNetwork)
+            "ssh <host> on the hosts of --ssh-ro-linux and --ssh-ro-macos: the read-only commands without a question${lib.optionalString cfg.approvals.ssh.enable ", the others after you allow them in a dialog"} (programs.agent-sandbox.approvals.ssh)";
 
         e-shared-mcp =
           lib.optional (!apiNetwork && cfg.sharedMcp != { })
@@ -885,19 +953,62 @@ let
               name = "${name}-host-command";
               subcommand = "agent-host-command";
 
-              settings = {
+              settings = hostCommandSettings // {
                 commands = hostCommands;
-                timeout = hostCommandTimeout;
-
-                # Enough for the journal of a unit. The agent reads all of it.
-                outputLimit = 4 * 1024 * 1024;
-                shell = lib.getExe pkgs.dash;
               };
             });
 
             bin = "${hostCommandBin hostCommands}/bin";
             socket = sockets.hostCommand;
             answerWait = hostCommandWait;
+          };
+
+      # `ssh <host> <command>` on the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`,
+      # which agent-sandbox gets when it starts (`RemoteCommands`). Not with
+      # `apiNetwork` (also the home mode): the agent sends data only to its API, and a
+      # command on a host can send data anywhere. Not in the install sandbox or an MCP
+      # daemon sandbox.
+      remoteCommands =
+        if apiNetwork || updateMode || isMcpDaemon then
+          null
+        else
+          {
+            receiver = lib.getExe (scriptsCommand {
+              name = "${name}-remote-command";
+              subcommand = "agent-host-command";
+
+              settings = hostCommandSettings // {
+                commands = { };
+
+                remote = {
+                  ssh = lib.getExe cfg.sshPackage;
+                  rules = cfg.remoteSystemCommands;
+
+                  approval = {
+                    inherit name;
+                    instance = agentName;
+                    rules = cfg.approvals.ssh.ruleLists.${agentName} or [ ];
+                    saved = "${cfg.approvals.ssh.saved}/${agentName}";
+
+                    dialog =
+                      if cfg.approvals.ssh.enable then
+                        {
+                          program = lib.getExe cfg.approvals.ssh.dialog;
+                          pathEditor = lib.getExe cfg.approvals.pathEditor;
+                          inherit (cfg.approvals) timeout;
+                        }
+                      else
+                        null;
+                  };
+                };
+              };
+            });
+
+            bin = "${remoteSsh}/bin";
+            socket = sockets.remoteCommand;
+            answerWait = remoteCommandWait;
+            ssh = lib.getExe cfg.sshPackage;
+            probeTimeout = hostCommandTimeout;
           };
 
       # Not in the install sandbox or an MCP daemon sandbox: they do not need the clipboard.
