@@ -2,10 +2,10 @@
 # `sandbox`, and `<agent>-mode <mode>` (agent-mode) starts the others. A mode is a set
 # of capabilities: the files (`files`), the network (`network`, `domains`), the
 # commands that show the system (`system`), ssh to some hosts (`ssh`), and the Nix
-# daemon (`nix`). The flags of `<agent>-mode` (`--nix`, `--offline`, `--open`,
-# `--read-only`, `--system`) change one option of any mode that takes them
-# (`modeFlags`). This file sets the default modes, the flags, and the rules between the
-# options. sandbox.nix makes one command for each mode, with the parts of its
+# daemon (`nix`). The flags of `<agent>-mode` (`programs.agent-sandbox.flags`: by
+# default `--nix`, `--offline`, `--open`, `--read-only`, `--system`) change one option
+# of any mode that takes them (`modeFlags`). This file sets the default modes, the
+# default flags, and the rules between the options. sandbox.nix makes one command for each mode, with the parts of its
 # settings for the values that the flags give. The sandbox merges them when it starts.
 # agent-mode calculates the danger of a variant from its capabilities. The mode `unsandboxed` is
 # not here: it has no sandbox (`allowUnsandboxed`, sandbox.nix). See
@@ -58,6 +58,85 @@ let
     };
   };
 
+  # The values of the options of a mode that a flag can set (`programs.agent-sandbox.flags`).
+  # A flag does not give or take `files = "home"`: then the agent would read the home
+  # in place of the project, and the parts of the settings would depend on two options
+  # at once (nix/lib/parts.nix).
+  flagValues = {
+    files = [
+      "project"
+      "project-read-only"
+    ];
+
+    network = [
+      "listed"
+      "api"
+      "open"
+    ];
+
+    nix = [
+      true
+      false
+    ];
+
+    system = [
+      true
+      false
+    ];
+  };
+
+  # Words that agent-mode, agent-shell and decline use already: no flag has them.
+  reservedFlags = [
+    "config"
+    "details"
+    "help"
+    "mode"
+    "ro"
+    "rw"
+  ];
+
+  # The text of `--help`: one line that ends with a period.
+  helpLine = types.strMatching "[^\n]+[.]";
+
+  flag = types.submodule {
+    options = {
+      option = lib.mkOption {
+        type = types.enum (lib.attrNames flagValues);
+        description = "The option of the mode that the flag sets.";
+      };
+
+      value = lib.mkOption {
+        type = types.either types.bool (types.enum (flagValues.files ++ flagValues.network));
+
+        description = ''
+          The value that the flag gives the option: `true` or `false` for `nix` and
+          `system`, a value of `files` (not `home`) or of `network`.
+        '';
+      };
+
+      has = lib.mkOption {
+        type = types.nullOr (types.functionTo types.bool);
+        default = null;
+
+        description = ''
+          Whether a mode (its options, as `programs.agent-sandbox.modes.<name>`) has
+          what the flag gives already: then the flag adds nothing. Null: when the
+          option has the value.
+        '';
+      };
+
+      gives = lib.mkOption {
+        type = helpLine;
+        description = "What the flag gives the mode, for `--help`: \"Give <gives> <note>\".";
+      };
+
+      note = lib.mkOption {
+        type = helpLine;
+        description = "What the agent can do with it, for `--help`.";
+      };
+    };
+  };
+
   mode = types.submodule {
     options = {
       use = lib.mkOption {
@@ -70,11 +149,7 @@ let
       };
 
       files = lib.mkOption {
-        type = types.enum [
-          "project"
-          "project-read-only"
-          "home"
-        ];
+        type = types.enum (flagValues.files ++ [ "home" ]);
 
         default = "project";
 
@@ -89,11 +164,7 @@ let
       };
 
       network = lib.mkOption {
-        type = types.enum [
-          "listed"
-          "api"
-          "open"
-        ];
+        type = types.enum flagValues.network;
 
         default = "listed";
 
@@ -169,50 +240,8 @@ let
     };
   };
 
-  # The flags of `<agent>-mode`. Each sets one option of a mode (`option`) to `value`.
-  # `has` tells whether a mode has the flag already (default: the option has the
-  # value). `gives` and `note` are the flag's help. A flag can set only an option that
-  # has a part for each of its values in the settings (`partsOf` in sandbox.nix).
-  flags = {
-    nix = {
-      option = "nix";
-      value = true;
-      gives = "the Nix daemon: nix build, nix develop, nix flake check.";
-      note = "A build runs outside the sandbox, and reaches all of the network.";
-    };
-
-    # The home mode has the network of `api` already (sandbox.nix).
-    offline = {
-      option = "network";
-      value = "api";
-      has = m: m.network == "api" || m.files == "home";
-      gives = "only the agent's API: not GitHub, npm, the Nix cache or the other listed domains.";
-      note = "All that the agent reads goes only to its vendor. For code that you do not trust.";
-    };
-
-    open = {
-      option = "network";
-      value = "open";
-      gives = "all of the network: the login, or a download from a domain that the list does not have.";
-      note = "The agent can send the project to any server.";
-    };
-
-    # The home mode shows the home read-only, and no project.
-    read-only = {
-      option = "files";
-      value = "project-read-only";
-      has = m: m.files != "project";
-      gives = "the project read-only: the agent reads it, and changes nothing.";
-      note = "For a review of code that you do not trust, with --offline.";
-    };
-
-    system = {
-      option = "system";
-      value = true;
-      gives = "the commands that show the system: systemctl status, journalctl, ps.";
-      note = "They run outside the sandbox, and change nothing.";
-    };
-  };
+  # The flags of the settings, with the default ones.
+  flags = cfg.flags;
 
   flagNames = lib.attrNames flags;
 
@@ -222,7 +251,9 @@ let
   # A value of an option as the key of its part: JSON has no other keys than strings.
   valueKey = v: if lib.isBool v then lib.boolToString v else v;
 
-  hasFlag = m: f: (flags.${f}.has or (m: m.${flags.${f}.option} == flags.${f}.value)) m;
+  hasFlag =
+    m: f:
+    if flags.${f}.has != null then flags.${f}.has m else m.${flags.${f}.option} == flags.${f}.value;
 
   # The mode `m` with the flags of `set`.
   withFlags = m: set: lib.foldl' (acc: f: acc // { ${flags.${f}.option} = flags.${f}.value; }) m set;
@@ -291,6 +322,20 @@ let
       ) m.ssh
     );
 
+  # The errors of the flag `name`: `<what>: <why>.` for each.
+  flagErrors =
+    name: f:
+    let
+      at = "programs.agent-sandbox.flags.${name}";
+    in
+    lib.optional (!isName name) "${at}: the name of a flag must match ${namePattern}."
+    ++ lib.optional (lib.elem name reservedFlags) "${at}: --${name} is an option of the commands already."
+    ++
+      lib.optional (!(lib.elem f.value flagValues.${f.option}))
+        "${at}.value: ${builtins.toJSON f.value} is not a value that a flag can give ${f.option} (${
+          lib.concatMapStringsSep ", " builtins.toJSON flagValues.${f.option}
+        }).";
+
   # Why the rules do not allow the mode `m` with the flags of `set`, or null. Two flags
   # that set one option (`--offline`, `--open`) do not go together: the variant would
   # not have one of them.
@@ -302,7 +347,9 @@ let
       option = flags.${lib.head lost}.option;
       clash = lib.filter (f: flags.${f}.option == option) set;
     in
-    if lost != [ ] then
+    if m.files == "home" && lib.any (f: flags.${f}.option == "files") set then
+      "with files = \"home\", the agent reads your home, and no project. Thus no flag changes files."
+    else if lost != [ ] then
       "the flags ${lib.concatMapStringsSep " and " (f: "--${f}") clash} set ${option} in two ways."
     else if conflicts v != [ ] then
       lib.head (conflicts v)
@@ -455,6 +502,31 @@ in
     '';
   };
 
+  options.programs.agent-sandbox.flags = lib.mkOption {
+    type = types.attrsOf flag;
+
+    description = ''
+      The flags of `<agent>-mode` and `agent-shell`, by name (`--<name>`). Each sets
+      one option of a mode (`option`) to a value (`value`), in each mode that takes it
+      (the rules between the options decide). The definitions merge with the default
+      flags (`--nix`, `--offline`, `--open`, `--read-only`, `--system`), thus a new name
+      adds a flag. A flag can only give a value that the sandbox knows already, as
+      `programs.agent-sandbox.modes.<name>` has it.
+    '';
+
+    example = lib.literalExpression ''
+      {
+        # For a mode with the open network: back to the listed domains.
+        listed = {
+          option = "network";
+          value = "listed";
+          gives = "only the listed domains: GitHub and npm read-only, the Nix cache.";
+          note = "The agent cannot send the project to other servers.";
+        };
+      }
+    '';
+  };
+
   options.programs.agent-sandbox.modeFlags = lib.mkOption {
     type = types.raw;
     internal = true;
@@ -482,6 +554,48 @@ in
   };
 
   config.programs.agent-sandbox = {
+    # The default flags. A definition of a name adds a flag.
+    flags = {
+      nix = {
+        option = "nix";
+        value = true;
+        gives = "the Nix daemon: nix build, nix develop, nix flake check.";
+        note = "A build runs outside the sandbox, and reaches all of the network.";
+      };
+
+      # The home mode has the network of `api` already (sandbox.nix).
+      offline = {
+        option = "network";
+        value = "api";
+        has = m: m.network == "api" || m.files == "home";
+        gives = "only the agent's API: not GitHub, npm, the Nix cache or the other listed domains.";
+        note = "All that the agent reads goes only to its vendor. For code that you do not trust.";
+      };
+
+      open = {
+        option = "network";
+        value = "open";
+        gives = "all of the network: the login, or a download from a domain that the list does not have.";
+        note = "The agent can send the project to any server.";
+      };
+
+      # The home mode shows the home read-only, and no project.
+      read-only = {
+        option = "files";
+        value = "project-read-only";
+        has = m: m.files != "project";
+        gives = "the project read-only: the agent reads it, and changes nothing.";
+        note = "For a review of code that you do not trust, with --offline.";
+      };
+
+      system = {
+        option = "system";
+        value = true;
+        gives = "the commands that show the system: systemctl status, journalctl, ps.";
+        note = "They run outside the sandbox, and change nothing.";
+      };
+    };
+
     modes = {
       sandbox.use = "most work.";
 
@@ -498,9 +612,14 @@ in
         message = "programs.agent-sandbox.modes: the mode sandbox is not there. The agent's command starts it.";
       }
     ]
-    ++ map (message: {
-      assertion = false;
-      inherit message;
-    }) (lib.concatLists (lib.mapAttrsToList modeErrors cfg.modes));
+    ++
+      map
+        (message: {
+          assertion = false;
+          inherit message;
+        })
+        (
+          lib.concatLists (lib.mapAttrsToList modeErrors cfg.modes ++ lib.mapAttrsToList flagErrors cfg.flags)
+        );
   };
 }

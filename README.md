@@ -46,6 +46,8 @@ For each agent (here `claude`):
   - `--read-only`: the project, read-only.
   - `--system`: commands that only show the system (`systemctl status`, `journalctl`,
     `ps`, ...).
+  - Your own flags (`programs.agent-sandbox.flags`), for example one that takes a
+    mode with the open network back to the listed domains.
 
   For example, `claude-mode --nix --system` is the sandbox with the Nix daemon and
   the system. `claude-mode --read-only --offline` is for a review of code that you do

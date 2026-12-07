@@ -716,8 +716,8 @@ build sends data anywhere.
 ## Flags
 
 The flags `--nix`, `--offline`, `--open`, `--read-only` and `--system` of
-`<agent>-mode` and `agent-shell` change one option of a mode (`flags` in
-`nix/module/modes.nix`). `--offline` and `--open` set `network`, `--read-only` sets
+`<agent>-mode` and `agent-shell` change one option of a mode
+(`programs.agent-sandbox.flags`, `nix/module/modes.nix`). `--offline` and `--open` set `network`, `--read-only` sets
 `files`. A mode with flags is a variant of the mode. The name of a variant is the name
 of its mode with `+` and each added flag, for example `sandbox+open` (in
 `AGENT_SANDBOX_MODE`). The name of its sandbox has `_` in place of `+`
@@ -734,6 +734,24 @@ options. Thus the evaluation checks each flag and each pair of flags of each mod
 `<agent>-mode` tells the rule. The rule of the mode `sandbox` applies only to the mode
 itself, because `claude` starts it and not a variant. The line "Flags:" of
 `<agent>-mode --help` shows the danger of each flag with each mode.
+
+Your settings can add a flag. A flag sets one option of a mode (`files`, `network`,
+`nix` or `system`) to a value that the sandbox knows already. For example, this flag
+takes a mode with the open network back to the listed domains:
+
+```nix
+programs.agent-sandbox.flags.listed = {
+  option = "network";
+  value = "listed";
+  gives = "only the listed domains.";
+  note = "The agent cannot send the project to other servers.";
+};
+```
+
+Then `claude-mode research --listed` works, and `--help`, Tab completion and the
+rules know the flag. A flag cannot give or take `files = "home"`. A new value (a
+network that the sandbox does not know) needs a change of agent-sandbox itself: the
+sandbox and the danger in `<agent>-mode --help` depend on it.
 
 Each mode has one command. Its settings are a base and a part for each value of each
 option that the mode or one of its flags gives (`nix/lib/parts.nix`). Thus the number

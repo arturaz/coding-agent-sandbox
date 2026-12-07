@@ -14,8 +14,8 @@ let
   access = self.lib.access;
 
   # The settings of a team: other domains, a TCP server, a path to read and one to
-  # hide, a mode of its own with ssh, the images of the clipboard, and only Claude
-  # Code.
+  # hide, modes of its own (one with ssh), a flag of its own, the images of the
+  # clipboard, and only Claude Code.
   team = {
     programs.agent-sandbox = {
       presets.nixCache = false;
@@ -37,6 +37,20 @@ let
           user = "agent";
           key = "~/.ssh/agent-sandbox/deploy-web";
         };
+      };
+
+      # A mode with the open network, and a flag of its own that takes it back to the
+      # listed domains.
+      modes.research = {
+        use = "research on the web.";
+        network = "open";
+      };
+
+      flags.listed = {
+        option = "network";
+        value = "listed";
+        gives = "only the listed domains.";
+        note = "The agent cannot send the project to other servers.";
       };
     };
   };
@@ -216,6 +230,33 @@ let
         use = "a review.";
         network = "api";
         nix = true;
+      };
+    };
+
+    "a flag with the name of an option of the commands" = withAllAgents {
+      programs.agent-sandbox.flags.details = {
+        option = "nix";
+        value = true;
+        gives = "the Nix daemon.";
+        note = "A build reaches all of the network.";
+      };
+    };
+
+    "a flag with a value of another option" = withAllAgents {
+      programs.agent-sandbox.flags.lan = {
+        option = "network";
+        value = true;
+        gives = "the network.";
+        note = "It reaches all.";
+      };
+    };
+
+    "a flag that gives the home" = withAllAgents {
+      programs.agent-sandbox.flags.home = {
+        option = "files";
+        value = "home";
+        gives = "your home.";
+        note = "It reads all of it.";
       };
     };
 
