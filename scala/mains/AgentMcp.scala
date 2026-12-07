@@ -142,11 +142,6 @@ object DaemonPaths:
 /** Manages the lifecycle of per-workspace shared MCP daemons on the host. */
 object DaemonManager:
 
-  /** Environment variable through which `agent-sandbox` receives the daemon socket
-    * directory for a peer MCP daemon sandbox.
-    */
-  val daemonSocketDirVar: EnvVar = EnvVar("AGENT_SANDBOX_DAEMON_SOCKET_DIR")
-
   /** How long to wait for a daemon process group to exit after SIGTERM before SIGKILL. */
   private val stopWait: Seconds = Seconds(5)
 
@@ -177,7 +172,8 @@ object DaemonManager:
               CommandWords(Vector(spec.daemon.toString)),
               project,
               paths.logFile,
-              Env(Map(daemonSocketDirVar.unwrap -> paths.sockDir.toString))
+              Env(Map(SandboxEnvVar.DaemonSocketDir.name -> paths.sockDir.toString)),
+              unset = SandboxEnvVar.peerDaemonUnset
             )
             _ <- Files.writeWhole(paths.pidFile, show"${pid.unwrap}\n")
             readiness <- waitReady(paths, pid, spec.readyTimeout)
@@ -381,7 +377,7 @@ object Main:
       case McpAction.Connect(server) =>
         failUnless(config.servers.contains(server))(msg"unknown shared MCP server: ${server.unwrap}.").await
         val socketsDir = UnixSocket.sandboxSockets.liftToScript.await
-          .toRight(msg"${UnixSocket.sandboxSocketsVar} is not set.")
+          .toRight(msg"${SandboxEnvVar.Sockets} is not set.")
           .orFail
           .await
         val hostSocket = UnixSocketPath.parse(socketsDir / config.socket).orFail.await

@@ -190,15 +190,6 @@ final case class DirProtection(
 )
 
 object DirPolicy:
-  /** Environment variable carrying `--ro`/`--rw` directories from `agent-mode` to `agent-sandbox`. */
-  val extraDirsEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_EXTRA_DIRS")
-
-  /** Host-side environment variable giving `agent-dir-approve` the verified project root. */
-  val projectEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_PROJECT")
-
-  /** Host-side environment variable telling `agent-dir-approve` whether the network is open (`--open`). */
-  val openNetworkEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_OPEN_NETWORK")
-
   private val systemProtectedPrefixes: Vector[os.Path] = Vector(
     os.root / "etc",
     os.root / "usr",
@@ -393,7 +384,7 @@ object DirPolicy:
       async[ScriptT] {
         val roDirs = inputs.readOnly.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadOnly))).await
         val rwDirs = inputs.readWrite.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadWrite))).await
-        Env(Map(extraDirsEnvVar.unwrap -> upickle.default.write(roDirs ++ rwDirs)))
+        Env(Map(SandboxEnvVar.ExtraDirs.name -> upickle.default.write(roDirs ++ rwDirs)))
       }
 
   /** Converts `path` under `home` to `~/...` for portable Nix export. */

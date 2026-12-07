@@ -50,24 +50,6 @@ final case class RemoteHost(host: SshDestination, platform: RemotePlatform) deri
 
 object RemoteSsh:
 
-  /** The hosts of the session, as JSON, from agent-mode and agent-shell to
-    * agent-sandbox, and from agent-sandbox (after the probe) to agent-host-command.
-    * Both run outside the sandbox: the agent cannot set it.
-    */
-  val hostsEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_SSH_RO")
-
-  /** The names of the hosts, with a space between them, in the sandbox: the agent's
-    * `ssh` (`remoteSsh` in nix/module/sandbox.nix) sends a command for one of them to
-    * agent-host-command of the hosts. It grants nothing: agent-host-command reads
-    * [[hostsEnvVar]].
-    */
-  val agentHostsEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_SSH_RO_HOSTS")
-
-  /** The file of the answers "for this session" of the dialog, outside the sandbox,
-    * from agent-sandbox to agent-host-command. Not set: no such answers.
-    */
-  val sessionRulesEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_SSH_SESSION_RULES")
-
   /** The options of ssh for a remote host: no question (no password, and only a host
     * key that known_hosts has), no forwarding, no tunnel, no command on this machine,
     * and no terminal. On the command line, they win over the user's ssh settings.
@@ -111,22 +93,22 @@ object RemoteSsh:
 
       case None => Right(unique)
 
-  /** The environment that gives `hosts` to agent-sandbox ([[hostsEnvVar]]). Nothing
+  /** The environment that gives `hosts` to agent-sandbox ([[SandboxEnvVar.SshRo]]). Nothing
     * without hosts.
     */
   def env(hosts: Vector[RemoteHost]): Env =
-    if hosts.isEmpty then Env.empty else Env(Map(hostsEnvVar.unwrap -> upickle.default.write(hosts)))
+    if hosts.isEmpty then Env.empty else Env(Map(SandboxEnvVar.SshRo.name -> upickle.default.write(hosts)))
 
-  /** The hosts in [[hostsEnvVar]]: none when it is not set. */
+  /** The hosts in [[SandboxEnvVar.SshRo]]: none when it is not set. */
   val fromEnv: IO[Either[Message, Vector[RemoteHost]]] =
-    IO(sys.env.get(hostsEnvVar.unwrap).filter(_.nonEmpty)).map {
+    IO(sys.env.get(SandboxEnvVar.SshRo.name).filter(_.nonEmpty)).map {
       case None => Right(Vector.empty)
 
       case Some(json) =>
         scala.util
           .Try(upickle.default.read[Vector[RemoteHost]](json))
           .toEither
-          .leftMap(e => msg"$hostsEnvVar is not a list of hosts: ${String.valueOf(e.getMessage)}.")
+          .leftMap(e => msg"${SandboxEnvVar.SshRo} is not a list of hosts: ${String.valueOf(e.getMessage)}.")
           .flatMap(check)
     }
 

@@ -122,14 +122,26 @@ object Env extends Newtype.WithoutValidationOf[Map[String, String]]:
     def withPath(path: PathEnv): Env =
       Env(env.unwrap + ("PATH" -> path.show))
 
+  // Variables that `take` removed from C's environment. `System.getenv()` caches the
+  // initial environment, so `ProcessBuilder` (used by `os.proc.spawn`) passes them
+  // unless `env` maps them to `null`.
+  private val unsetVars: java.util.concurrent.atomic.AtomicReference[Set[String]] =
+    java.util.concurrent.atomic.AtomicReference(Set.empty)
+
+  private[lib] def forSpawn(env: Env): Map[String, String] =
+    unsetVars.get().iterator.map(_ -> (null: String)).toMap ++ env.unwrap
+
   /** The value of `variable` in this process, which this then unsets: the processes that
     * this one starts do not get it. None: it is not set.
     */
   def take(variable: EnvVar): IO[Option[String]] = IO {
-    val value = sys.env.get(variable.unwrap)
-    Zone.acquire { implicit z =>
-      val _ = stdlib.unsetenv(toCString(variable.unwrap))
+    val value = Zone.acquire { implicit z =>
+      val name = toCString(variable.unwrap)
+      val raw = Option(stdlib.getenv(name)).map(fromCString(_))
+      val _ = stdlib.unsetenv(name)
+      raw
     }
+    val _ = unsetVars.updateAndGet(_ + variable.unwrap)
     value
   }
 type Env = Env.Type
@@ -265,7 +277,7 @@ object Proc:
       spawnOnOwnThread(
         proc.spawn(
           cwd = cwd,
-          env = env.unwrap,
+          env = Env.forSpawn(env),
           stdin = stdin,
           stdout = stdout,
           stderr = stderr,
@@ -332,7 +344,14 @@ object Proc:
     */
   def background(proc: os.proc, cwd: os.Path): IO[os.SubProcess] =
     spawnOnOwnThread(
-      proc.spawn(cwd = cwd, stdin = os.Inherit, stdout = os.Inherit, stderr = os.Inherit, destroyOnExit = false)
+      proc.spawn(
+        cwd = cwd,
+        env = Env.forSpawn(Env.empty),
+        stdin = os.Inherit,
+        stdout = os.Inherit,
+        stderr = os.Inherit,
+        destroyOnExit = false
+      )
     )
 
   /** Runs `proc` until it ends and returns its exit status. Each line of its stdout
@@ -433,8 +452,17 @@ object Proc:
   /** Starts `command` detached in its own session (`setsid`), with stdin from
     * `/dev/null` and stdout and stderr appended to `logFile`. Returns the child's PID
     * (also its process group ID).
+    *
+    * @param unset
+    *   Environment variables to remove in the child before applying `env`.
     */
-  def spawnDetached(command: CommandWords, cwd: os.Path, logFile: os.Path, env: Env = Env.empty): IO[Pid] =
+  def spawnDetached(
+      command: CommandWords,
+      cwd: os.Path,
+      logFile: os.Path,
+      env: Env = Env.empty,
+      unset: Vector[EnvVar] = Vector.empty
+  ): IO[Pid] =
     IO.blocking {
       os.makeDir.all(logFile / os.up, perms = "rwx------")
       System.out.flush()
@@ -444,6 +472,7 @@ object Proc:
         val argv = alloc[CString](words.size + 1)
         words.zipWithIndex.foreach((word, i) => argv(i) = toCString(word))
         argv(words.size) = null
+        val unsetNames = unset.map(v => toCString(v.unwrap))
         val envPairs = env.unwrap.toVector.map((k, v) => (toCString(k), toCString(v)))
         val cwdC = toCString(cwd.toString)
         val devNullC = toCString("/dev/null")
@@ -461,7 +490,8 @@ object Proc:
             val _ = unistd.dup2(outFd, 1)
             val _ = unistd.dup2(outFd, 2)
             if outFd > 2 then { val _ = unistd.close(outFd) }
-          val envOk = envPairs.forall((k, v) => stdlib.setenv(k, v, 1) == 0)
+          val unsetOk = unsetNames.forall(stdlib.unsetenv(_) == 0)
+          val envOk = unsetOk && envPairs.forall((k, v) => stdlib.setenv(k, v, 1) == 0)
           if envOk && unistd.chdir(cwdC) == 0 then
             val _ = unistd.execvp(argv(0), argv)
           unistd._exit(127)

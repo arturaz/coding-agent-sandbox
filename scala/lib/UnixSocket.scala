@@ -43,16 +43,11 @@ type UnixSocketPath = UnixSocketPath.Type
 
 object UnixSocket:
 
-  /** The variable that gives the agent in the sandbox the directory with the sockets of
-    * its session (`socketDir` in agent-sandbox).
-    */
-  val sandboxSocketsVar: EnvVar = EnvVar("AGENT_SANDBOX_SOCKETS")
-
-  /** The directory of [[sandboxSocketsVar]]. None when it is not set or empty: the
+  /** The directory of [[SandboxEnvVar.Sockets]]. None when it is not set or empty: the
     * program does not run in agent-sandbox.
     */
   def sandboxSockets: IO[Option[os.Path]] =
-    IO(sys.env.get(sandboxSocketsVar.unwrap).filter(_.nonEmpty).map(os.Path(_)))
+    IO(sys.env.get(SandboxEnvVar.Sockets.name).filter(_.nonEmpty).map(os.Path(_)))
 
   /** Connects to the stream Unix domain socket at `path` and returns its file
     * descriptor (without `FD_CLOEXEC`, so `exec` inherits it). None when connecting

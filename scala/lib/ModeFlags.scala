@@ -197,21 +197,16 @@ final case class SettingsParts(base: ujson.Value, parts: Vector[OptionPart]) der
 
 object ModeFlagsEnv:
 
-  /** The flags that agent-mode gives the command of a mode, as a JSON list of their
-    * names. The command unsets it ([[take]]), thus the agent does not get it.
-    */
-  val variable: EnvVar = EnvVar("AGENT_SANDBOX_FLAGS")
-
   /** The environment that gives the command of a mode the flags `names`. Without flags,
     * none: then a command that does not read the variable (agent-unsandboxed) does not
     * give it to the agent either.
     */
   def env(names: Vector[FlagName]): Env =
-    if names.isEmpty then Env.empty else Env(Map(variable.unwrap -> upickle.default.write(names.map(_.unwrap))))
+    if names.isEmpty then Env.empty else Env(Map(SandboxEnvVar.Flags.name -> upickle.default.write(names.map(_.unwrap))))
 
-  /** The flags of [[variable]], which this unsets. None: no flags. */
+  /** The flags of [[SandboxEnvVar.Flags]], which this unsets. None: no flags. */
   def take: ScriptT[Vector[FlagName]] =
-    Env.take(variable).liftToScript.flatMap {
+    Env.take(SandboxEnvVar.Flags.envVar).liftToScript.flatMap {
       case None       => Vector.empty[FlagName].pure[ScriptT]
-      case Some(text) => Json.decode[Vector[String]](text, Noun(variable.unwrap), Noun("a list of flags")).map(_.map(FlagName(_)))
+      case Some(text) => Json.decode[Vector[String]](text, Noun(SandboxEnvVar.Flags.name), Noun("a list of flags")).map(_.map(FlagName(_)))
     }

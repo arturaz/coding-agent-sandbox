@@ -791,6 +791,18 @@ p.wait(timeout=10)
     # not stop gets SIGKILL.
     machine.succeed(as_alice("touch ~/project/.mcp-client1-stop"))
     machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=4)
+
+    # An interactive session with mode flags (Proc.foreground) and --ssh-ro-linux must
+    # not pass handoff variables to the peer MCP daemon.
+    interactive_mcp = machine.succeed(
+        as_alice(
+            "cd ~/project && script -qec "
+            + shlex.quote("fake-mode --nix --ssh-ro-linux ro-self -- 'python3 .mcp_client.py'")
+            + " /dev/null 2>&1"
+        )
+    )
+    assert '"workspace": "/home/alice/project"' in interactive_mcp, f"interactive MCP failed: {interactive_mcp!r}"
+    machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=4)
     machine.succeed(as_alice("rm -f ~/project/.mcp_client.py ~/project/.mcp-client1-ready ~/project/.mcp-client1-stop"))
 
 with subtest("interactive sessions print a copy-pasteable resume command"):

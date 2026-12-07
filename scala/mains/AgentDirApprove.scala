@@ -244,16 +244,16 @@ object Main:
     val home = IO(os.home).liftToScript.await
     val bytes = IO.blocking(System.in.readNBytes(requestLimit + 1)).liftToScript.await
     val env = IO(sys.env).liftToScript.await
-    val projectOpt = env.get(DirPolicy.projectEnvVar.unwrap).filter(_.startsWith("/")).map(os.Path(_))
+    val projectOpt = env.get(SandboxEnvVar.Project.name).filter(_.startsWith("/")).map(os.Path(_))
     val network =
-      if env.get(DirPolicy.openNetworkEnvVar.unwrap).contains("1") then NetworkReach.Open else NetworkReach.Listed
+      if env.get(SandboxEnvVar.OpenNetwork.name).contains("1") then NetworkReach.Open else NetworkReach.Listed
     val darwinTmp = env.get("TMPDIR").filter(_.startsWith("/")).map(os.Path(_))
     val protection = DirProtection(home, config.homeHidden, config.protectedDirs, config.readOnlyDirs, config.platform, darwinTmp)
 
     val reply = (parseRequest(bytes), projectOpt) match
       case (Left(err), _) => Reply(ExitStatus(1), err)
 
-      case (_, None) => Reply(ExitStatus(1), msg"${DirPolicy.projectEnvVar} is not set.")
+      case (_, None) => Reply(ExitStatus(1), msg"${SandboxEnvVar.Project} is not set.")
 
       case (Right(req), Some(project)) =>
         DirPolicy.expandUserPath(req.rawPath, home) match

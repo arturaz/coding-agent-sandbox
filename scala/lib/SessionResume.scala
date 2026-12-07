@@ -64,12 +64,6 @@ final case class SessionFile(host: os.Path, inside: os.Path)
 
 object SessionResume:
 
-  /** Environment variable giving `status-line.sh` the file path for the session ID. */
-  val sessionFileVar: EnvVar = EnvVar("AGENT_SANDBOX_SESSION_FILE")
-
-  /** Environment variable passing the outer command prefix from `agent-mode` to the inner runner. */
-  val prefixEnvVar: EnvVar = EnvVar("AGENT_SANDBOX_RESUME_PREFIX")
-
   /** The outer command words for `<agent>-mode <mode>` with the flags of `variant`, any
     * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-ro-linux`,
     * `--ssh-ro-macos`).
@@ -86,14 +80,14 @@ object SessionResume:
       RemoteSsh.words(remoteHosts) :+
       CliWord("--")
 
-  /** Environment encoding `words` in [[prefixEnvVar]]. */
+  /** Environment encoding `words` in [[SandboxEnvVar.ResumePrefix]]. */
   def prefixEnv(words: Vector[CliWord]): Env =
-    Env(Map(prefixEnvVar.unwrap -> upickle.default.write(words.map(_.unwrap))))
+    Env(Map(SandboxEnvVar.ResumePrefix.name -> upickle.default.write(words.map(_.unwrap))))
 
-  /** Reads and unsets [[prefixEnvVar]] so child processes never inherit it. Falls back to
+  /** Reads and unsets [[SandboxEnvVar.ResumePrefix]] so child processes never inherit it. Falls back to
     * the basename of `SCRIPTS_COMMAND` or `fallback`.
     */
-  def takePrefix(fallback: CommandName): IO[Vector[CliWord]] = Env.take(prefixEnvVar).map { raw =>
+  def takePrefix(fallback: CommandName): IO[Vector[CliWord]] = Env.take(SandboxEnvVar.ResumePrefix.envVar).map { raw =>
     val fromEnv = raw
       .flatMap(text => scala.util.Try(upickle.default.read[Vector[String]](text)).toOption)
       .filter(_.nonEmpty)

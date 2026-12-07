@@ -754,12 +754,6 @@ final case class Started(config: Config, profileName: os.RelPath)
 
 object Started:
 
-  /** The name of the sandbox, for the prompt of the shell (`shellRc` in sandbox.nix). */
-  val nameVar: EnvVar = EnvVar("AGENT_SANDBOX_NAME")
-
-  /** The variant of the mode, for the status line of the agents (agents.nix). */
-  val modeVar: EnvVar = EnvVar("AGENT_SANDBOX_MODE")
-
   /** The sandbox with the settings in `file`. */
   def read(file: os.Path): ScriptT[Started] = async[ScriptT] {
     val wanted = ModeFlagsEnv.take.await
@@ -772,8 +766,8 @@ object Started:
       case Some(f) => Some(f.variant(wanted).orFail.await)
     val name = variant.fold(settings.name)(_.command(settings.name, settings.command))
     val json = settings.settings.settingsOf(variant.fold(Vector.empty)(_.values)).orFail.await
-    val env = Vector(nameVar.unwrap -> ujson.Str(name.unwrap)) ++
-      variant.map(v => modeVar.unwrap -> ujson.Str(v.name.unwrap))
+    val env = Vector(SandboxEnvVar.Name.name -> ujson.Str(name.unwrap)) ++
+      variant.map(v => SandboxEnvVar.Mode.name -> ujson.Str(v.name.unwrap))
     val own = ujson.Obj("name" -> ujson.Str(name.unwrap), "setEnv" -> ujson.Obj.from(env))
     val merged = Json.merge(json, own, JsonPath("")).orFail.await
     val config = Either
@@ -1257,7 +1251,7 @@ object Main:
     ) |+| hide(b.hidden ++ s.extraHidden)
 
     val runtimeDir = IO(sys.env.get("XDG_RUNTIME_DIR").filter(_.nonEmpty)).await
-    val env = Env(s.env.unwrap + (UnixSocket.sandboxSocketsVar.unwrap -> b.socketDir.toString))
+    val env = Env(s.env.unwrap + (SandboxEnvVar.Sockets.name -> b.socketDir.toString))
     // Outside the sandbox: removes the directories that the sandbox made, when they
     // are still empty after the sandbox stops.
     val removeMadeDirs =
@@ -1338,7 +1332,7 @@ object Main:
     val env = Env(
       s.env.unwrap ++
         Map("HOME" -> config.sandboxHome.toString, "TMPDIR" -> b.tmp.toString) ++
-        effectiveSocketDir.map(dir => UnixSocket.sandboxSocketsVar.unwrap -> dir.toString) ++
+        effectiveSocketDir.map(dir => SandboxEnvVar.Sockets.name -> dir.toString) ++
         nonoStateEnv(config.nono).unwrap
     )
     val agent =
@@ -1651,7 +1645,7 @@ object Main:
             }
           }.await
 
-          val cliRaw = IO(sys.env.get(DirPolicy.extraDirsEnvVar.unwrap).filter(_.nonEmpty)).liftToScript.await
+          val cliRaw = IO(sys.env.get(SandboxEnvVar.ExtraDirs.name).filter(_.nonEmpty)).liftToScript.await
           val cliGrants = cliRaw match
             case None => Vector.empty
 
@@ -1659,7 +1653,7 @@ object Main:
               scala.util
                 .Try(upickle.default.read[Vector[ExtraDir]](json))
                 .toEither
-                .leftMap(e => msg"Invalid ${DirPolicy.extraDirsEnvVar}: ${e.getMessage}.")
+                .leftMap(e => msg"Invalid ${SandboxEnvVar.ExtraDirs}: ${e.getMessage}.")
                 .orFail
                 .await
 
@@ -1744,10 +1738,10 @@ object Main:
       case None => None
 
       case Some(_) =>
-        val dir = IO(sys.env.get(agentsandbox.mcp.DaemonManager.daemonSocketDirVar.unwrap).filter(_.nonEmpty))
+        val dir = IO(sys.env.get(SandboxEnvVar.DaemonSocketDir.name).filter(_.nonEmpty))
           .liftToScript
           .await
-          .toRight(msg"${agentsandbox.mcp.DaemonManager.daemonSocketDirVar.unwrap} is not set.")
+          .toRight(msg"${SandboxEnvVar.DaemonSocketDir} is not set.")
           .orFail
           .await
         Some(os.Path(dir))
@@ -1781,10 +1775,10 @@ object Main:
       .await
     val remoteEnv = Env(
       RemoteSsh.env(remoteHosts).unwrap ++
-        sessionRules.map(file => RemoteSsh.sessionRulesEnvVar.unwrap -> file.toString)
+        sessionRules.map(file => SandboxEnvVar.SshSessionRules.name -> file.toString)
     )
     val remoteAgentEnv = Env(
-      remote.map(_ => RemoteSsh.agentHostsEnvVar.unwrap -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
+      remote.map(_ => SandboxEnvVar.SshRoHosts.name -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
     )
     // agent-approve's socket, in a directory of its own: the agent gets `socketDir`.
     // Without it, a request to a domain that is not listed fails without a question.
@@ -1858,8 +1852,8 @@ object Main:
       case _ => Vector.empty) ++ extraHiddenRules(extraHidden)
     val profileDir = project.filter(_ => projectRules.nonEmpty).fold(os.rel)(Files.projectId)
     val daemonEnv = Env(
-      daemonPort.map(p => "AGENT_MCP_PORT" -> p.value.toString).toMap ++
-        project.filter(_ => daemonPort.isDefined).map(p => "AGENT_MCP_WORKSPACE" -> p.toString)
+      daemonPort.map(p => SandboxEnvVar.McpPort.name -> p.value.toString).toMap ++
+        project.filter(_ => daemonPort.isDefined).map(p => SandboxEnvVar.McpWorkspace.name -> p.toString)
     )
     val baseEnv = environment(config.keepEnv, config.setEnv).await
     val resolvedProfile = profileInHome(
@@ -1879,7 +1873,7 @@ object Main:
       ) ++ args.unwrap.map(CliWord(_))
     def buildCommand(sessionFile: Option[SessionFile]): IO[CommandWords] =
       val resumeEnv = sessionFile.fold(Map.empty[String, String])(f =>
-        Map(SessionResume.sessionFileVar.unwrap -> f.inside.toString)
+        Map(SandboxEnvVar.SessionFile.name -> f.inside.toString)
       )
       val session = Session(
         config = config,
@@ -1913,8 +1907,8 @@ object Main:
       )
     // For the programs outside the sandbox: agent-dir-approve and agent-host-command.
     val hostDirApproveEnv = Env(
-      project.map(p => DirPolicy.projectEnvVar.unwrap -> p.toString).toMap ++
-        Option.when(config.network == Network.Open)(DirPolicy.openNetworkEnvVar.unwrap -> "1") ++
+      project.map(p => SandboxEnvVar.Project.name -> p.toString).toMap ++
+        Option.when(config.network == Network.Open)(SandboxEnvVar.OpenNetwork.name -> "1") ++
         remoteEnv.unwrap
     )
     (config.resume, interactive) match

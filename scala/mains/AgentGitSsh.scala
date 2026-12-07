@@ -320,7 +320,7 @@ object Main:
     val dir = UnixSocket.sandboxSockets
       .liftToScript
       .await
-      .toRight(msg"${UnixSocket.sandboxSocketsVar} is not set: agent-git-ssh runs only in agent-sandbox.")
+      .toRight(msg"${SandboxEnvVar.Sockets} is not set: agent-git-ssh runs only in agent-sandbox.")
       .orFail
       .await
     val socket = UnixSocketPath.parse(dir / config.socket).orFail.await

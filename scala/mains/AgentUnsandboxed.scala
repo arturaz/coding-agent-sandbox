@@ -176,7 +176,7 @@ object Main:
           .use { sessionFile =>
             async[IO] {
               val resumeEnv = sessionFile.fold(Map.empty[String, String])(f =>
-                Map(SessionResume.sessionFileVar.unwrap -> f.inside.toString)
+                Map(SandboxEnvVar.SessionFile.name -> f.inside.toString)
               )
               val status = Proc
                 .foreground(os.proc(commandWords), os.pwd, env = Env(execEnv.unwrap ++ resumeEnv))

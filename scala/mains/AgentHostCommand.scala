@@ -569,7 +569,7 @@ object Main:
   /** The answer to a request for a command on a remote host. */
   def remoteAnswer(config: Config, remote: Remote, request: Request): IO[Answer] = async[IO] {
     val hosts = RemoteSsh.fromEnv.await
-    val sessionRules = IO(sys.env.get(RemoteSsh.sessionRulesEnvVar.unwrap).filter(_.startsWith("/")).map(os.Path(_))).await
+    val sessionRules = IO(sys.env.get(SandboxEnvVar.SshSessionRules.name).filter(_.startsWith("/")).map(os.Path(_))).await
     val call = hosts.flatMap(parseRemote(request, _))
     call match
       case Left(why) => Answer(refused, Stdout(""), Vector(why))
