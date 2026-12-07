@@ -11,7 +11,11 @@
 // Scala Native: a native binary that starts in milliseconds, with no JVM.
 //> using platform scala-native
 //> using nativeVersion 0.5.13
-//> using nativeMode release-fast
+// Debug mode, also for the Nix build: the build is faster, mostly because clang does
+// not optimize. The program starts other programs and waits for them, and socat and
+// mcp-proxy relay the data. Thus a slower binary does not make a difference to the
+// user. The cost: a larger binary, in the store and in the binary cache.
+//> using nativeMode debug
 // `::` before the version: the library's Scala Native build.
 //> using dep io.github.arturaz::yantl::0.4.3
 //> using dep org.typelevel::cats-effect::3.7.1
