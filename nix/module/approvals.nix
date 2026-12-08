@@ -20,6 +20,7 @@ let
   inherit (lib) types;
   top = config.programs.agent-sandbox;
   cfg = top.approvals;
+  access = import ./lib.nix { inherit lib; };
   homePaths = import ./home-paths.nix { inherit lib; };
   sandboxSettings = import ./sandbox-settings.nix { inherit config lib pkgs; };
 
@@ -503,20 +504,36 @@ in
           scriptsCommand {
             name = "agent-approvals";
 
-            settings.instances = map (name: {
-              inherit name;
-              rules = ruleLists.${name} or [ ];
-              saved = "${cfg.saved}/${name}";
-              dirRules = dirRuleLists.${name} or [ ];
-              dirSaved = "${cfg.dirs.saved}/${name}";
-              sshRules = sshRuleLists.${name} or [ ];
-              sshSaved = "${cfg.ssh.saved}/${name}";
-            }) instances;
+            settings = {
+              readOnlyDirs = top.readOnly;
+              remoteRules = top.remoteSystemCommands;
+
+              instances = map (
+                name:
+                let
+                  agent = top.agentInstances.${name}.agent;
+                  agentDomains = access.merge [
+                    top.domains
+                    top.agents.${agent}.domains
+                  ];
+                in
+                {
+                  inherit name;
+                  rules = ruleLists.${name} or [ ];
+                  domains = access.render agentDomains;
+                  saved = "${cfg.saved}/${name}";
+                  dirRules = dirRuleLists.${name} or [ ];
+                  dirSaved = "${cfg.dirs.saved}/${name}";
+                  sshRules = sshRuleLists.${name} or [ ];
+                  sshSaved = "${cfg.ssh.saved}/${name}";
+                }
+              ) instances;
+            };
           }
         else
           null;
 
-      description = "`agent-approvals`, which prints the saved rules as Nix for `rules`, `dirs.rules` and `ssh.rules`.";
+      description = "`agent-approvals`, which shows saved rules as Nix and removes rules superseded by Nix settings.";
     };
 
     dirs = {

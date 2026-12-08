@@ -5,7 +5,10 @@
 package agentsandbox.lib
 
 /** A host and its port: `example.com:443`. */
-object Destination extends TextNewtype
+object Destination extends TextNewtype:
+  extension (to: Type)
+    /** The host part before `:port`. */
+    def host: ProxyDomain = ProxyDomain(to.unwrap.takeWhile(_ != ':'))
 type Destination = Destination.Type
 
 /** A title of the approval dialog. */
@@ -54,6 +57,34 @@ final case class ApprovalRule(answer: RuleAnswer, to: Destination, method: Optio
     */
   def line: String =
     (Vector(answer.word, to.unwrap) ++ method.map(_.unwrap) ++ Option.unless(allPaths)(paths.unwrap)).mkString(" ")
+
+  /** Whether this rule covers every request that `other` covers, with an answer that
+    * wins over or equals `other`'s. A deny rule wins over an allow rule.
+    */
+  def subsumes(other: ApprovalRule): Boolean =
+    val answerCovers = (answer, other.answer) match
+      case (RuleAnswer.Deny, _)                     => true
+      case (RuleAnswer.Allow, RuleAnswer.Allow)     => true
+      case (RuleAnswer.Allow, RuleAnswer.Deny)      => false
+    val methodCovers = method match
+      case None    => true
+      case Some(m) => other.method.contains(m)
+    answerCovers && to == other.to && methodCovers && paths.subsumes(other.paths)
+
+  /** Whether nono's proxy domain allowlist (`domains`) already allows every request that
+    * this rule covers. nono calls the approval dialog only when `domains` does not allow
+    * the request, so any rule covered by `domains` has no effect.
+    */
+  def coveredByDomains(domains: Vector[DomainAccess]): Boolean =
+    method.exists(m =>
+      domains.exists(d =>
+        d.domain == to.host && d.endpoints.exists(e => e.method == m && e.path.subsumes(paths))
+      )
+    )
+
+  /** Whether Nix settings (`nixRules` or `domains`) already supersede this rule. */
+  def supersededBy(nixRules: Vector[ApprovalRule], domains: Vector[DomainAccess]): Boolean =
+    nixRules.exists(_.subsumes(this)) || coveredByDomains(domains)
 
 object ApprovalRule:
 

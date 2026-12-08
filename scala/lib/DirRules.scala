@@ -77,6 +77,30 @@ final case class DirRule(action: DirRuleAction, path: os.Path, scope: DirScope):
   /** Compact single-line JSON representation for the saved rules file. */
   def line: String = upickle.default.write(this)
 
+  /** Whether this rule covers every directory request that `other` covers, with an action
+    * that wins over or equals `other`'s. A deny rule wins over an allow rule.
+    */
+  def subsumes(other: DirRule): Boolean =
+    val scopeCovers = (scope, other.scope) match
+      case (DirScope.AllProjects, _)                        => true
+      case (DirScope.Project(a), DirScope.Project(b))       => a == b
+      case (DirScope.Project(_), DirScope.AllProjects)      => false
+    val actionCovers = (action, other.action) match
+      case (DirRuleAction.Deny, _)                                       => true
+      case (DirRuleAction.Allow(a), DirRuleAction.Allow(b))              => a.satisfies(b)
+      case (DirRuleAction.Allow(_), DirRuleAction.Deny)                  => false
+    scopeCovers && actionCovers && other.path.startsWith(path)
+
+  /** Whether Nix settings (`nixRules` or default `readOnlyDirs`) already supersede this
+    * rule.
+    */
+  def supersededBy(nixRules: Vector[DirRule], readOnlyDirs: Vector[os.Path]): Boolean =
+    val coveredByDefaultReadOnly = action match
+      case DirRuleAction.Allow(DirAccess.ReadOnly)  => readOnlyDirs.exists(path.startsWith)
+      case DirRuleAction.Allow(DirAccess.ReadWrite) => false
+      case DirRuleAction.Deny                       => false
+    nixRules.exists(_.subsumes(this)) || coveredByDefaultReadOnly
+
 object DirRule:
   private final case class WireRule(
       answer: RuleAnswer,

@@ -63,6 +63,29 @@ final case class SshPattern(command: RemoteCommandName, args: Vector[PatternWord
   /** The words of the pattern, as a rule has them. */
   def words: Vector[CliWord] = CliWord(command.unwrap) +: args.map(w => CliWord(w.text))
 
+  /** The argument words when the pattern has no wildcards (`*` or `**`). */
+  def literalArgs: Option[Vector[CliWord]] =
+    args.traverse {
+      case PatternWord.Literal(word) => Some(word)
+      case PatternWord.One | PatternWord.Rest => None
+    }
+
+  /** Whether this pattern matches every command and argument list that `other` matches. */
+  def subsumes(other: SshPattern): Boolean =
+    def go(a: List[PatternWord], b: List[PatternWord]): Boolean = (a, b) match
+      case (Nil, Nil) => true
+
+      case (PatternWord.Rest :: _, _) => true
+
+      case (_, PatternWord.Rest :: _) => false
+
+      case (PatternWord.One :: ra, _ :: rb) => go(ra, rb)
+
+      case (PatternWord.Literal(la) :: ra, PatternWord.Literal(lb) :: rb) => la == lb && go(ra, rb)
+
+      case _ => false
+    command == other.command && go(args.toList, other.args.toList)
+
 object SshPattern:
 
   /** `words` as a pattern: the command first. `**` only at the end, and no control
@@ -114,6 +137,40 @@ final case class SshRule(answer: RuleAnswer, hosts: SshHosts, pattern: SshPatter
 
   /** One line of JSON, for a file of rules. Two rules with the same line are the same. */
   def line: String = upickle.default.write(this)
+
+  /** Whether this rule covers every remote command that `other` covers, with an answer
+    * that wins over or equals `other`'s. A deny rule wins over an allow rule.
+    */
+  def subsumes(other: SshRule): Boolean =
+    val hostsCover = (hosts, other.hosts) match
+      case (SshHosts.All, _)                         => true
+      case (SshHosts.Only(a), SshHosts.Only(b))      => a == b
+      case (SshHosts.Only(_), SshHosts.All)          => false
+    val answerCovers = (answer, other.answer) match
+      case (RuleAnswer.Deny, _)                      => true
+      case (RuleAnswer.Allow, RuleAnswer.Allow)      => true
+      case (RuleAnswer.Allow, RuleAnswer.Deny)       => false
+    hostsCover && answerCovers && pattern.subsumes(other.pattern)
+
+  /** Whether the built-in read-only remote commands (`remoteRules`) already allow this
+    * rule without a dialog. Only a literal allow rule can be covered: wildcards could
+    * match options that `ArgRule` refuses. When a command exists on both Linux and macOS,
+    * both platforms must allow it because the rule does not state the host's system.
+    */
+  def coveredByRemote(remoteRules: RemoteRules): Boolean =
+    answer match
+      case RuleAnswer.Deny => false
+
+      case RuleAnswer.Allow =>
+        pattern.literalArgs.exists { literal =>
+          val cmd = CommandName(pattern.command.unwrap)
+          val platforms = Vector(remoteRules.linux.get(cmd), remoteRules.darwin.get(cmd)).flatten
+          platforms.nonEmpty && platforms.forall(rule => ArgRule.check(cmd, rule, literal).isRight)
+        }
+
+  /** Whether Nix settings (`nixRules` or `remoteRules`) already supersede this rule. */
+  def supersededBy(nixRules: Vector[SshRule], remoteRules: RemoteRules): Boolean =
+    nixRules.exists(_.subsumes(this)) || coveredByRemote(remoteRules)
 
 object SshRule:
   /** A rule in JSON: `{"answer":"Allow","host":"*","pattern":["df","-h"]}`. */

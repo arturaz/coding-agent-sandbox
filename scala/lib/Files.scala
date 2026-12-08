@@ -187,6 +187,14 @@ object Files:
     os.move.over(tmp, file)
   }
 
+  /** As [[writeWhole]], with mode 0600 (and mode 0700 for missing parent directories). */
+  def writeWholePrivate(file: os.Path, text: String): IO[Unit] = IO.blocking {
+    os.makeDir.all(file / os.up, perms = "rwx------")
+    val tmp = file / os.up / show"${file.last}.new"
+    os.write.over(tmp, text, perms = "rw-------")
+    os.move.over(tmp, file)
+  }
+
   /** Makes `link` a symlink to `target`, also over an older link, and the folders above
     * it. It makes `<link>.new`, then moves that over `link`, so `link` is never missing.
     */

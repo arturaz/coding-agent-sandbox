@@ -378,19 +378,29 @@ with subtest("a domain that is not listed asks the dialog, but not in the home m
     out = machine.succeed(shell(curl_status("https://narrow.test/secret/x") + "true"))
     assert "403" in out, f"curl did not get 403 for a path that a rule denies: {out}"
     machine.succeed("test $(grep -c narrow.test /tmp/approval-asked) = 2")
-    # agent-approvals prints the saved rules as Nix, without those that the Nix
-    # settings have, and with a comment for a line that is not a rule.
+    # agent-approvals prints saved rules grouped into active and superseded by Nix,
+    # with a comment for a line that is not a rule.
     machine.succeed(f"echo 'allow ruled.test:443 POST' >> {saved}", f"echo 'not a rule' >> {saved}")
     out = machine.succeed(as_alice("agent-approvals"))
+    assert out == machine.succeed(as_alice("agent-approvals show")), "agent-approvals default did not match show"
+    active_part, superseded_part = out.split("# Superseded by Nix", 1)
     for line in [
+        "# Active:",
         '"always.test:443" = {',
         'allow = [ { method = "GET"; path = "/a/**"; } { method = "GET"; path = "/b"; } ];',
         'deny = [ { method = "GET"; } ];',
         "# Not a rule in",
     ]:
-        assert line in out, f"agent-approvals did not print {line!r}: {out}"
-    assert "ruled.test" not in out, f"agent-approvals printed a rule of the Nix settings: {out}"
+        assert line in active_part, f"agent-approvals did not print {line!r} in active: {out}"
+    assert "ruled.test" not in active_part, f"agent-approvals printed a Nix rule in active: {out}"
+    assert '"ruled.test:443"' in superseded_part, f"agent-approvals did not print ruled.test in superseded: {out}"
     machine.succeed(f"cat > /tmp/rules.nix <<'EOF'\n{{\n{out}}}\nEOF\nnix-instantiate --parse /tmp/rules.nix")
+    # agent-approvals cleanup removes superseded rules and keeps active and malformed lines.
+    clean_out = machine.succeed(as_alice("agent-approvals cleanup"))
+    assert "Removed 1 rule" in clean_out, f"unexpected cleanup output: {clean_out}"
+    after = machine.succeed(as_alice("agent-approvals"))
+    assert "ruled.test" not in after and "# Superseded by Nix" not in after, f"superseded rule remained after cleanup: {after}"
+    assert "# Not a rule in" in after and '"always.test:443"' in after, f"active or malformed line lost in cleanup: {after}"
     machine.succeed("rm /tmp/approval-asked")
     out = machine.succeed(shell(curl_status("https://allowed.test") + "true", mode="home", cwd="~"))
     assert "403" in out, f"the home mode did not get 403: {out}"
@@ -686,9 +696,13 @@ with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about t
     remembered = machine.succeed(f"cat {saved}")
     expected = '{"answer":"Allow","host":"*","pattern":["head","**"]}\n{"answer":"Deny","host":"ro-self","pattern":["id"]}\n'
     assert remembered == expected, f"the saved ssh rules: {remembered!r}"
-    # agent-approvals prints them as Nix, without the rules of the Nix settings.
-    machine.succeed(f"echo '{{\"answer\":\"Allow\",\"host\":\"ro-self\",\"pattern\":[\"hostname\"]}}' >> {saved}")
+    # agent-approvals prints ssh rules grouped into active and superseded by Nix.
+    machine.succeed(
+        f"echo '{{\"answer\":\"Allow\",\"host\":\"ro-self\",\"pattern\":[\"hostname\"]}}' >> {saved}",
+        f"echo '{{\"answer\":\"Allow\",\"host\":\"ro-self\",\"pattern\":[\"journalctl\",\"-u\",\"foo\",\"-n\",\"30\",\"--no-pager\"]}}' >> {saved}",
+    )
     out = machine.succeed(as_alice("agent-approvals"))
+    active_part, superseded_part = out.split("# Superseded by Nix", 1)
     for line in [
         "programs.agent-sandbox.approvals.ssh.rules = {",
         '"*" = {',
@@ -696,9 +710,20 @@ with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about t
         '"ro-self" = {',
         'deny = [ [ "id" ] ];',
     ]:
-        assert line in out, f"agent-approvals did not print {line!r}: {out}"
-    assert '"hostname"' not in out, f"agent-approvals printed a rule of the Nix settings: {out}"
+        assert line in active_part, f"agent-approvals did not print {line!r} in active: {out}"
+    assert '"hostname"' not in active_part and '"journalctl"' not in active_part, (
+        f"agent-approvals printed a Nix-covered ssh rule in active: {out}"
+    )
+    assert '"hostname"' in superseded_part and '"journalctl"' in superseded_part, (
+        f"agent-approvals did not print superseded ssh rules: {out}"
+    )
     machine.succeed(f"cat > /tmp/rules.nix <<'EOF'\n{{\n{out}}}\nEOF\nnix-instantiate --parse /tmp/rules.nix")
+    clean_out = machine.succeed(as_alice("agent-approvals cleanup"))
+    assert "Removed 2 rules" in clean_out, f"unexpected ssh cleanup output: {clean_out}"
+    after = machine.succeed(as_alice("agent-approvals"))
+    assert '"hostname"' not in after and '"journalctl"' not in after and "# Superseded by Nix" not in after, (
+        f"superseded ssh rules remained after cleanup: {after}"
+    )
     # The probe stops the start: a shell that is not POSIX, another system, a host that
     # ssh cannot reach, one host for two systems, and a mode that sends data only to
     # the agent's API.

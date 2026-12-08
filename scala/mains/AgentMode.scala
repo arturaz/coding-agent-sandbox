@@ -211,17 +211,9 @@ final case class Capabilities(
 object Place extends TextNewtype
 type Place = Place.Type
 
-/** A domain that nono's proxy lets through: `api.anthropic.com`. */
-object ProxyDomain extends TextNewtype
-type ProxyDomain = ProxyDomain.Type
-
 /** A TCP server that the agent reaches: `<host>:<port>`. */
 object TcpServer extends TextNewtype
 type TcpServer = TcpServer.Type
-
-final case class Endpoint(method: HttpMethodName, path: PathPattern) derives upickle.default.Reader
-
-final case class DomainAccess(domain: ProxyDomain, endpoints: Vector[Endpoint]) derives upickle.default.Reader
 
 /** A command that runs outside the sandbox (nix/module/host-commands.nix).
   *

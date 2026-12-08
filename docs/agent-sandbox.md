@@ -395,11 +395,13 @@ covers some paths only (not `/**`), or when a deny rule covers some paths of the
 method. The same applies to the answer "Allow for this session". agent-approve then
 applies the rules again, and the dialog does not show.
 
-To keep the saved rules on all machines, run `agent-approvals` outside the sandbox.
-It prints the rules of all files in `approvals.saved` as Nix for
-`approvals.rules`, without the rules that the Nix settings already have. A line that
-is not a rule is a comment in the output. It changes no file. Copy the output into
-your settings, apply them, then remove the lines from the files.
+To keep the saved rules on all machines, run `agent-approvals` (or `agent-approvals
+show`) outside the sandbox. It prints saved network, directory, and ssh rules as Nix,
+grouped into active rules and rules superseded by Nix. Superseded rules include those
+covered by `domains`, default `readOnly` paths, and `remoteSystemCommands`. A line
+that is not a rule is a comment in the output. Copy the active rules into your
+settings and apply them. Then run `agent-approvals cleanup` to remove superseded
+rules from the saved files.
 
 A domain in the rules stays not listed: the requests that its rules do not cover
 show the dialog. A domain in `programs.agent-sandbox.domains` is listed: the proxy

@@ -6,6 +6,10 @@ package agentsandbox.lib
 object HttpMethodName extends TextNewtype
 type HttpMethodName = HttpMethodName.Type
 
+/** A domain that nono's proxy lets through: `api.anthropic.com`. */
+object ProxyDomain extends TextNewtype
+type ProxyDomain = ProxyDomain.Type
+
 /** The path of a request, as the client sent it, maybe with a query: `/v1/log?a=b`. */
 object UrlPath extends TextNewtype
 type UrlPath = UrlPath.Type
@@ -32,6 +36,12 @@ object PathPattern extends TextNewtype:
 
 type PathPattern = PathPattern.Type
 
+/** One allowed request on a domain in nono's proxy (`allow_domain` in network.nix). */
+final case class Endpoint(method: HttpMethodName, path: PathPattern) derives upickle.default.Reader
+
+/** A domain and its allowed requests in nono's proxy (`allow_domain` in network.nix). */
+final case class DomainAccess(domain: ProxyDomain, endpoints: Vector[Endpoint]) derives upickle.default.Reader
+
 extension (pattern: PathPattern)
   /** Whether `path` matches `pattern`, as nono compares them: without the query and
     * without a trailing `/`. A path with an encoded `/`, `\` or `.`, or with a `.` or
@@ -56,3 +66,23 @@ extension (pattern: PathPattern)
 
       case _ => false
     raw.startsWith("/") && !ambiguous && !segments.exists(s => s == "." || s == "..") && go(parts, segments)
+
+  /** Whether `pattern` matches every path that `other` matches. */
+  def subsumes(other: PathPattern): Boolean =
+    val aParts = pattern.unwrap.split('/').toList.filter(_.nonEmpty)
+    val bParts = other.unwrap.split('/').toList.filter(_.nonEmpty)
+    // Replace `*` in `b` with NUL (which valid patterns never contain) so every `*` in
+    // `b` must be matched by a `*` wildcard in `a`.
+    def segSubsumes(a: String, b: String): Boolean =
+      a.split("\\*", -1).map(java.util.regex.Pattern.quote).mkString("[^/]*").r.matches(b.replace('*', '\u0000'))
+    def go(a: List[String], b: List[String]): Boolean = (a, b) match
+      case (Nil, Nil) => true
+
+      case ("**" :: rest, _) => go(rest, b) || (b.nonEmpty && go(a, b.tail))
+
+      case (_, "**" :: _) => false
+
+      case (ga :: ra, gb :: rb) => segSubsumes(ga, gb) && go(ra, rb)
+
+      case _ => false
+    go(aParts, bParts)

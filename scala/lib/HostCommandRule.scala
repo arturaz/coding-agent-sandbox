@@ -1,6 +1,7 @@
 // Argument rules for host and remote read-only commands (`argOptions` and
 // `remoteSystemCommands` in nix/module/host-commands.nix). agent-host-command checks
-// requests against them.
+// requests against them, and agent-approvals checks whether a saved ssh rule is already
+// allowed by them.
 package agentsandbox.lib
 
 import cats.syntax.all.*
