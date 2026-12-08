@@ -432,7 +432,19 @@ in
 
       whyNoUnsandboxed = "its installer always installs into ~/.local, not into a directory of its own (programs.agent-sandbox.unsandboxedPrefix). An agy in ~/.local/bin can come before the sandbox's agy in PATH: then agy alone starts without the sandbox.";
 
-      domains = sandboxSettings.agentDomains.agy;
+      # Also the domains of each feature that is on (`programs.agent-sandbox.agy`).
+      # The definitions merge: the lists of a domain join.
+      domains = lib.mkMerge (
+        [
+          sandboxSettings.agentDomains.agy
+        ]
+        ++ lib.mapAttrsToList (
+          name: feature: lib.mkIf config.programs.agent-sandbox.agy.${name} feature.domains
+        ) sandboxSettings.agyFeatures
+      );
+
+      # No feature in home mode: Remote Control lets a remote client read the session.
+      homeDomains = sandboxSettings.agentDomains.agy;
       loginPages = sandboxSettings.loginPages.agy;
     };
   };

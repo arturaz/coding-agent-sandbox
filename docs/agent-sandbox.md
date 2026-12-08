@@ -245,6 +245,15 @@ Without these settings, Claude Code sends data to Anthropic only in the model's
 requests. Anthropic gets the conversation there anyway. Thus `featureFlags` and
 `telemetry` add less risk than `remoteControl` and `artifacts`.
 
+Antigravity CLI has a similar opt-in setting in `programs.agent-sandbox.agy`
+(`agyFeatures` in `sandbox-settings.nix`):
+
+- `remoteControl`: Antigravity CLI's Remote Control (`jetski-webchannel.googleapis.com`).
+  - The session sends the full conversation to Google's webchannel: your prompts,
+    files, command output, and secrets.
+  - A person with your Google login can send prompts, and the agent runs commands in
+    the project.
+
 For these rules, nono decrypts the HTTPS traffic with a certificate authority of its
 own, and sets `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS` and `GIT_SSL_CAINFO` to it. Nix
 reads `NIX_SSL_CERT_FILE` first, thus the sandbox does not keep that variable.

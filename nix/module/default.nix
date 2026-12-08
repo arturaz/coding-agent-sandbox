@@ -242,6 +242,9 @@ in
       _: feature: lib.mkEnableOption feature.description
     ) sandboxSettings.claudeFeatures;
 
+    # One setting for each of `agyFeatures` in sandbox-settings.nix.
+    agy = lib.mapAttrs (_: feature: lib.mkEnableOption feature.description) sandboxSettings.agyFeatures;
+
     enabledAgents = lib.mkOption {
       type = types.listOf (types.enum (lib.attrNames config.programs.agent-sandbox.agents));
       example = [ "claude" ];

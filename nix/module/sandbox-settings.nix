@@ -496,6 +496,25 @@ in
     };
   };
 
+  # What Antigravity CLI can do only when its setting `programs.agent-sandbox.agy.<name>`
+  # is on: the setting's description, and the requests that the proxy then lets through.
+  agyFeatures = with access; {
+    # Antigravity CLI's Remote Control: the session connects to Google's webchannel so
+    # a remote client can read the conversation and send prompts.
+    remoteControl = {
+      description = ''
+        Antigravity CLI's Remote Control. Risk: the session sends all of the
+        conversation to Google's webchannel, and a person with your Google login can
+        make the agent run commands (docs/agent-sandbox.md)
+      '';
+
+      domains."jetski-webchannel.googleapis.com" = allow [
+        "GET"
+        "POST"
+      ] "/**";
+    };
+  };
+
   # The login pages of each agent: URLs without the query. The agent can open a URL
   # of these pages in the user's browser, outside the sandbox (`Opener` in
   # agent-sandbox). The browser is not in the sandbox. Thus each page is a way for the
