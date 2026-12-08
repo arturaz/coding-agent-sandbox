@@ -102,6 +102,16 @@ let
         as options.
       '';
     };
+
+    allowOptionsOnly = lib.mkOption {
+      type = types.bool;
+      default = false;
+
+      description = ''
+        When `verbs` is set, also allow calls with no verb when every argument is an
+        allowed option (no positional arguments, e.g. `systemctl --failed`).
+      '';
+    };
   };
 
   argRule = types.submodule { options = argOptions; };
@@ -210,10 +220,16 @@ let
         "get-default"
       ];
 
+      # `systemctl --failed` (and other options-only calls) defaults to `list-units`.
+      allowOptionsOnly = true;
+
       # Only read-only display and filter options. Not `--host`/`-H`, `--machine`/`-M`,
       # `--root`, `--image`, `--capsule`, `--when`, `--ignore-inhibitors`,
-      # `--check-inhibitors` or `--force`.
+      # `--check-inhibitors` or `--force`. `--no-pager` and `--no-ask-password` are
+      # already in `fixedArgs`, and agents often pass them too.
       options = [
+        "--no-pager"
+        "--no-ask-password"
         "--user"
         "--system"
         "-a"
@@ -254,8 +270,10 @@ let
 
       # Only read-only query and format options. Not options that write (`--cursor-file`,
       # `--vacuum-*`, `--rotate`, `--flush`, `--sync`) or read arbitrary paths
-      # (`--file`, `--directory`, `--root`, `--image`, `--machine`).
+      # (`--file`, `--directory`, `--root`, `--image`, `--machine`). `--no-pager` is
+      # already in `fixedArgs`, and agents often pass it too.
       options = [
+        "--no-pager"
         "--user"
         "--system"
         "-k"

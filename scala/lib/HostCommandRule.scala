@@ -43,6 +43,9 @@ object AfterVerb:
   *   a log archive.
   * @param endOfOptions
   *   how the program reads the agent's arguments after the verb.
+  * @param allowOptionsOnly
+  *   when `verbs` is set, also allow calls with no verb when every argument is an
+  *   allowed option (no positional arguments, e.g. `systemctl --failed`).
   */
 final case class ArgRule(
     fixedArgs: Vector[CliWord],
@@ -50,7 +53,8 @@ final case class ArgRule(
     options: Vector[CliWord],
     valueOptions: Vector[CliWord],
     positional: Boolean,
-    endOfOptions: AfterVerb
+    endOfOptions: AfterVerb,
+    allowOptionsOnly: Boolean = false
 ) derives upickle.default.Reader:
 
   /** The arguments of the program after `fixedArgs`: the agent's `args`, with `--`
@@ -60,7 +64,8 @@ final case class ArgRule(
     case AfterVerb.AsGiven => args
 
     case AfterVerb.EndOfOptions =>
-      val (verb, rest) = args.splitAt(if verbs.isDefined then 1 else 0)
+      val hasVerb = verbs.exists(vs => args.headOption.exists(vs.contains))
+      val (verb, rest) = args.splitAt(if hasVerb then 1 else 0)
       verb ++ Vector(CliWord("--")) ++ rest
 
 object ArgRule:
@@ -119,12 +124,14 @@ object ArgRule:
   /** Whether `rule` allows `args`. */
   def check(name: CommandName, rule: ArgRule, args: Vector[CliWord]): Either[Message, Unit] =
     val verbOk = rule.verbs.forall(verbs => args.headOption.exists(verbs.contains))
-    if !verbOk then
-      val verbs = rule.verbs.toVector.flatten.map(_.unwrap).mkString(", ")
-      Left(msg"$name: in the sandbox, its first argument must be one of: $verbs.")
-    else
+    if verbOk then
       val rest = args.toList.drop(if rule.verbs.isDefined then 1 else 0)
       checkArgs(name, rule, rest, rule.endOfOptions)
+    else if rule.allowOptionsOnly && checkArgs(name, rule.copy(positional = false), args.toList, AfterVerb.AsGiven).isRight then
+      Right(())
+    else
+      val verbs = rule.verbs.toVector.flatten.map(_.unwrap).mkString(", ")
+      Left(msg"$name: in the sandbox, its first argument must be one of: $verbs.")
 
 /** The commands of a list, by the name that the agent types. */
 given namedCommandReader[A](using upickle.default.Reader[A]): upickle.default.Reader[Map[CommandName, A]] =

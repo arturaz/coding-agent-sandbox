@@ -575,6 +575,7 @@ with subtest("--system allows only the listed host-command verbs and options"):
     allowed = [
         "systemctl status multi-user.target --no-legend",
         "systemctl list-units --type=service --state=running",
+        "systemctl --failed",
         "journalctl -n 5 -u sshd.service",
         "ps -eo pid,comm",
         "ip -br addr",
@@ -593,6 +594,8 @@ with subtest("--system allows only the listed host-command verbs and options"):
         "systemctl status --root=/",
         "systemctl show-environment",
         "systemctl start sshd.service",
+        "systemctl --failed start sshd.service",
+        "systemctl --failed -- start sshd.service",
         "journalctl --cursor-file=/tmp/c",
         "journalctl --file=/etc/passwd",
         "journalctl -b --cursor-file=/tmp/c",
