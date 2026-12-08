@@ -371,10 +371,13 @@ object Proc:
   /** Runs `proc` until it ends and returns its exit status and what `f` made of its
     * stderr. Each line of its stderr goes to the terminal (this program's stderr, as it
     * is). Then it goes to `f`, with what `f` made of the lines before it (at first,
-    * `init`). Its stdout goes to the terminal. Canceling kills it.
+    * `init`). Its stdout goes where `stdout` says (the terminal by default). Canceling
+    * kills it.
     */
-  def foldStderr[S](proc: os.proc, cwd: os.Path)(init: S)(f: (S, OutputLine) => S): IO[(ExitStatus, S)] =
-    spawned(proc, cwd, os.Inherit, os.Inherit, os.Pipe, Env.empty).use { p =>
+  def foldStderr[S](proc: os.proc, cwd: os.Path, stdout: os.ProcessOutput = os.Inherit)(init: S)(
+      f: (S, OutputLine) => S
+  ): IO[(ExitStatus, S)] =
+    spawned(proc, cwd, os.Inherit, stdout, os.Pipe, Env.empty).use { p =>
       def loop(state: S): IO[S] =
         IO.blocking(Option(p.stderr.readLine())).flatMap {
           case Some(line) => Output.plain.errorln(line) >> loop(f(state, OutputLine(line)))
