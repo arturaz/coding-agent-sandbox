@@ -1,7 +1,7 @@
 A patch for nono (https://github.com/nolabs-ai/nono), release 0.82.0: the proxy refuses a
 path with an encoded / only where a rule for the method decides by the path. Upstream:
 https://github.com/nolabs-ai/nono/issues/1956. License: Apache-2.0, as nono's source.
-Author: Artūras Šlajus. Copyright 2026 Ace Waves UAB.
+Copyright 2026 Artūras Šlajus.
 
 diff --git a/crates/nono-proxy/src/config.rs b/crates/nono-proxy/src/config.rs
 index 794f7b0..3039da4 100644

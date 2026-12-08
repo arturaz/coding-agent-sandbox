@@ -1,5 +1,5 @@
 # The flake (flake.nix) for Nix without flakes, through flake-compat:
-# `(import (fetchTarball "https://github.com/Ace-Waves/coding-agent-sandbox/archive/main.tar.gz")).homeManagerModules.default`.
+# `(import (fetchTarball "https://github.com/arturaz/coding-agent-sandbox/archive/main.tar.gz")).homeManagerModules.default`.
 let
   lock = builtins.fromJSON (builtins.readFile ./flake.lock);
   compat = lock.nodes.flake-compat.locked;

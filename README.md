@@ -106,7 +106,7 @@ machine builds nono and the program itself.
 Add the flake to your inputs:
 
 ```nix
-inputs.coding-agent-sandbox.url = "github:Ace-Waves/coding-agent-sandbox";
+inputs.coding-agent-sandbox.url = "github:arturaz/coding-agent-sandbox";
 ```
 
 Import its module into your home, and turn it on:
@@ -135,7 +135,7 @@ system's configuration: the agents' programs need nix-ld.
 With the default settings and all agents:
 
 ```sh
-nix profile install github:Ace-Waves/coding-agent-sandbox
+nix profile install github:arturaz/coding-agent-sandbox
 ```
 
 To change the settings, make a flake of your own with
@@ -147,7 +147,7 @@ package.
 `default.nix` gives the same outputs:
 
 ```nix
-(import (fetchTarball "https://github.com/Ace-Waves/coding-agent-sandbox/archive/main.tar.gz")).homeManagerModules.default
+(import (fetchTarball "https://github.com/arturaz/coding-agent-sandbox/archive/main.tar.gz")).homeManagerModules.default
 ```
 
 ### Linux
@@ -237,7 +237,7 @@ cache on GitHub Pages, signed with the key of the maintainer. Add it to the sett
 Nix, as root:
 
 ```
-extra-substituters = https://ace-waves.github.io/coding-agent-sandbox
+extra-substituters = https://arturaz.github.io/coding-agent-sandbox
 extra-trusted-public-keys = coding-agent-sandbox-1:PUBLIC_KEY
 ```
 
@@ -260,7 +260,7 @@ The cache has the builds of the flake's own nixpkgs only. Thus do not set
 
 ## License
 
-Copyright 2026 Ace Waves UAB. Author: Artūras Šlajus.
+Copyright 2026 Artūras Šlajus.
 
 The [Blue Oak Model License 1.0.0](LICENSE.md), except
 `packages/nono/encoded-slash.patch`, a patch of nono's source code, which is under

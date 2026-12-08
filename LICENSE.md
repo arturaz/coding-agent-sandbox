@@ -1,6 +1,4 @@
-Copyright 2026 Ace Waves UAB
-
-Author: Artūras Šlajus
+Copyright 2026 Artūras Šlajus
 
 Everything in this repository is under the Blue Oak Model License 1.0.0 below, except
 `packages/nono/encoded-slash.patch`. That patch changes the source code of nono
