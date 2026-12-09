@@ -30,6 +30,9 @@ let
     (pkgs.writeText name (builtins.toJSON settings))
   ];
 
+  # Claude Code's flag that adds a text to its system prompt.
+  appendSystemPrompt = "--append-system-prompt";
+
   claudeArgs = settingsArgs "claude-settings.json" {
     statusLine = {
       type = "command";
@@ -78,7 +81,10 @@ in
       };
 
       # Also in print mode, thus a worker of the profile gets the instructions too.
-      systemPromptFlag = "--append-system-prompt";
+      systemPromptFlag = appendSystemPrompt;
+
+      # The same flag as `systemPromptFlag`.
+      sessionInstructions.flag = appendSystemPrompt;
 
       unsandboxedConfigEnv = {
         var = "CLAUDE_CONFIG_DIR";
@@ -349,6 +355,12 @@ in
         ".codex/AGENTS.md" = "";
       };
 
+      # Codex sends the value of this key to the model as developer instructions.
+      sessionInstructions.configKey = {
+        flag = "-c";
+        key = "developer_instructions";
+      };
+
       domains = sandboxSettings.agentDomains.codex;
       loginPages = sandboxSettings.loginPages.codex;
     };
@@ -381,6 +393,13 @@ in
       fixedFiles = {
         ".gemini/GEMINI.md" = "";
         ".gemini/AGENTS.md" = "";
+      };
+
+      # agy has no flag for its system prompt. It reads AGENTS.md in each directory of
+      # its workspace as a rule that is always on, and a rule goes into the system prompt.
+      sessionInstructions.addDir = {
+        flag = "--add-dir";
+        file = "AGENTS.md";
       };
 
       # Its settings run a command for the title (`title`) and the status line

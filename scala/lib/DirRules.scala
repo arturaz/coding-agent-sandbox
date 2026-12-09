@@ -401,15 +401,18 @@ object DirPolicy:
     val rw = Opts.options[String]("rw", "Give this session read-write access to a directory.", metavar = "dir").orEmpty.map(_.toVector.map(DirInput(_)))
     (ro, rw).mapN(ExtraDirInputs.apply)
 
+  /** Resolves `inputs` against `home` and `cwd`. */
+  def resolveInputs(inputs: ExtraDirInputs, home: os.Path, cwd: os.Path): ScriptT[Vector[ExtraDir]] =
+    async[ScriptT] {
+      val roDirs = inputs.readOnly.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadOnly))).await
+      val rwDirs = inputs.readWrite.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadWrite))).await
+      roDirs ++ rwDirs
+    }
+
   /** Resolves `inputs` against `home` and `cwd`, returning `AGENT_SANDBOX_EXTRA_DIRS` env. */
   def extraDirsEnv(inputs: ExtraDirInputs, home: os.Path, cwd: os.Path): ScriptT[Env] =
     if !inputs.nonEmpty then Env.empty.pure[ScriptT]
-    else
-      async[ScriptT] {
-        val roDirs = inputs.readOnly.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadOnly))).await
-        val rwDirs = inputs.readWrite.traverse(raw => resolveCliPath(raw, home, cwd).orFail.map(p => ExtraDir(p, DirAccess.ReadWrite))).await
-        Env(Map(SandboxEnvVar.ExtraDirs.name -> upickle.default.write(roDirs ++ rwDirs)))
-      }
+    else resolveInputs(inputs, home, cwd).map(dirs => Env(Map(SandboxEnvVar.ExtraDirs.name -> upickle.default.write(dirs))))
 
   /** Converts `path` under `home` to `~/...` for portable Nix export. */
   def toHomePath(path: os.Path, home: os.Path): String =

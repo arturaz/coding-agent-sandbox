@@ -672,6 +672,77 @@ in
               '';
             };
 
+            sessionInstructions =
+              let
+                flagType = types.strMatching "--?[A-Za-z0-9-]+";
+              in
+              lib.mkOption {
+                type = types.nullOr (
+                  types.attrTag {
+                    flag = lib.mkOption {
+                      type = flagType;
+                      description = "A flag that adds its value to the system prompt (Claude Code: `--append-system-prompt`).";
+                    };
+
+                    configKey = lib.mkOption {
+                      description = ''
+                        A flag that sets a key of the configuration for this session
+                        only, as `<key>=<value>`, with the text as a TOML string (Codex:
+                        `-c developer_instructions=...`).
+                      '';
+
+                      type = types.submodule {
+                        options = {
+                          flag = lib.mkOption {
+                            type = flagType;
+                            description = "The flag (`-c`).";
+                          };
+
+                          key = lib.mkOption {
+                            type = types.strMatching "[A-Za-z0-9_]+([.][A-Za-z0-9_]+)*";
+                            description = "The key (`developer_instructions`).";
+                          };
+                        };
+                      };
+                    };
+
+                    addDir = lib.mkOption {
+                      description = ''
+                        A flag that adds a directory to the workspace of the agent. The
+                        sandbox writes the text into `file` in a directory of the session,
+                        and gives that directory with the flag. The agent reads `file`
+                        there as its instructions (agy: `--add-dir`, `AGENTS.md`).
+                      '';
+
+                      type = types.submodule {
+                        options = {
+                          flag = lib.mkOption {
+                            type = flagType;
+                            description = "The flag (`--add-dir`).";
+                          };
+
+                          file = lib.mkOption {
+                            # A name in the directory: no `/`, not `.` or `..`.
+                            type = types.strMatching "[A-Za-z0-9_-][A-Za-z0-9_.-]*";
+                            description = "The name of the file (`AGENTS.md`).";
+                          };
+                        };
+                      };
+                    };
+                  }
+                );
+                default = null;
+
+                description = ''
+                  How the agent gets, at each start, a text that tells it what its mode
+                  and flags give it: the files, the network, the Nix daemon, the
+                  commands of the system and the hosts. Then it can tell the user
+                  which flag a task needs. The text is for this session only: two
+                  sessions in different modes do not share it. Null: the agent does
+                  not get the text.
+                '';
+              };
+
             settings = lib.mkOption {
               type = types.listOf (types.strMatching "[^/].*");
 

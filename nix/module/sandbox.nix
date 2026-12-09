@@ -824,6 +824,8 @@ let
       consumeOnce ? true,
       resume ? null,
       withWorkers ? true,
+      sessionInstructions ? null,
+      modeCommand ? null,
       ...
     }@args:
     let
@@ -954,6 +956,39 @@ let
 
       javaNetwork = lib.getExe javaNetwork;
       resume = if updateMode || isMcpDaemon then null else formatResume resume;
+
+      # At each start, the agent gets a text with what its sandbox gives it, as
+      # `<agent>-mode --details` shows it (`SessionInstructions` in agentsandbox.lib).
+      # Only in a mode (`modeCommand`): not in the install sandbox and in a shared MCP
+      # server, where no agent works.
+      instructions =
+        if sessionInstructions == null || modeCommand == null || updateMode || isMcpDaemon then
+          null
+        else
+          {
+            way =
+              let
+                way = sessionInstructions;
+              in
+              if way ? flag then
+                {
+                  "$type" = "Flag";
+                  inherit (way) flag;
+                }
+              else if way ? configKey then
+                {
+                  "$type" = "ConfigKey";
+                  inherit (way.configKey) flag key;
+                }
+              else
+                {
+                  "$type" = "AddDir";
+                  inherit (way.addDir) flag file;
+                };
+
+            access = accessOf args;
+            inherit modeCommand;
+          };
 
       backend =
         if isDarwin then
@@ -1341,6 +1376,9 @@ let
         spec.domains
         m.domains
       ];
+
+      # For the text of the agent (`instructions` in `sandboxSettingsOf`).
+      modeCommand = "${name}-mode";
     };
 
   # The base and the parts (nix/lib/parts.nix) of `settingsOf`, a function of a mode,
@@ -1665,6 +1703,9 @@ let
         install = null;
         watched = null;
         resume = null;
+
+        # bash does not take the agent's flags.
+        sessionInstructions = null;
       };
     in
     lib.mapAttrsToList (mode: m: {

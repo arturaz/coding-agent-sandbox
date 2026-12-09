@@ -36,6 +36,8 @@
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // - with `--worker <name>`, `agent-worker`, which gives prompts to a worker agent
 //   outside the sandbox. See `WorkerBroker`.
+// The agent gets a text that tells it what its mode and flags give it
+// (`SessionInstructions`).
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
 // It refuses to run in the home directory or above it, because then the project would
@@ -43,7 +45,7 @@
 // read-only in place of a project. See docs/agent-sandbox.md.
 package agentsandbox.sandbox
 
-import cats.effect.{ExitCode, IO}
+import cats.effect.{ExitCode, IO, Resource}
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
 import cats.syntax.all.*
@@ -743,6 +745,10 @@ final case class Config(
     javaNetwork: os.Path,
     /** None: do not print a resume command after exit. */
     resume: Option[ResumeSpec],
+    /** None: the agent does not get a text with what its mode gives it (an agent without
+      * `sessionInstructions`, the install sandbox, a shared MCP server).
+      */
+    instructions: Option[SessionInstructions],
     backend: Backend
 ) derives upickle.default.Reader
 
@@ -786,7 +792,11 @@ final case class Session(
     approvalSocket: Option[os.Path],
     env: Env,
     profile: os.Path,
-    program: Vector[CliWord]
+    program: Vector[CliWord],
+    /** The directory of the agent's instructions for this session
+      * (`SessionInstructions.dir`). None: the agent gets none.
+      */
+    instructionsDir: Option[SessionDir]
 )
 
 /** Verified extra directories and hidden subpaths resolved for a session start. */
@@ -817,7 +827,11 @@ final case class SandboxSettings(name: CommandName, command: CommandName, flags:
   * @param profileName
   *   The name of nono's profile of the session (`Main.profileFile`).
   */
-final case class Started(config: Config, profileName: os.RelPath)
+/** @param variant
+  *   The mode and the flags of the session. None: the sandbox takes no flags (the install
+  *   sandbox, a shared MCP server).
+  */
+final case class Started(config: Config, profileName: os.RelPath, variant: Option[ModeVariant])
 
 object Started:
 
@@ -842,7 +856,11 @@ object Started:
       .leftMap(e => msg"could not read the settings in $file: ${e.getMessage}.")
       .orFail
       .await
-    Started(config, os.RelPath(variant.fold(file.last)(v => show"${file.last.stripSuffix(".json")}-${v.name}.json")))
+    Started(
+      config,
+      os.RelPath(variant.fold(file.last)(v => show"${file.last.stripSuffix(".json")}-${v.name}.json")),
+      variant
+    )
   }
 
 object Main:
@@ -1115,6 +1133,12 @@ object Main:
     * (`Session.socketDir`): on Linux XDG_RUNTIME_DIR, on macOS TMPDIR. Both are the
     * user's own.
     */
+  /** Linux: where the sandbox shows the directory of the agent's instructions
+    * (`SessionInstructions.dir`), read-only. Not in the agents' home: there, the agent
+    * could put a file in place of the mount point.
+    */
+  val instructionsMount: os.Path = os.root / "run" / "agent-sandbox" / "instructions"
+
   def socketBase(backend: Backend): IO[Option[os.Path]] =
     val variable = backend match
       case _: Backend.Bubblewrap => "XDG_RUNTIME_DIR"
@@ -1131,12 +1155,17 @@ object Main:
         case DirAccess.ReadWrite => "--allow"
       CliWord.of(flag, d.path.unwrap)
     }
+    // Linux: outside the agents' home (`instructionsMount`). macOS: in it already.
+    val instructions = s.config.backend match
+      case _: Backend.Bubblewrap => s.instructionsDir.toVector.flatMap(d => CliWord.of("--read", d.inside))
+
+      case _: Backend.Seatbelt => Vector.empty
     // On macOS, only nono keeps a read-only project read-only.
     val projectFlag = s.config.access match
       case Access.Project(DirAccess.ReadOnly)                                => "--read"
       case Access.Project(DirAccess.ReadWrite) | Access.Home | Access.Update => "--allow"
     CliWord.of(s.config.nono.program, "run", "--silent", "--name", s.config.name.unwrap, "--profile", profile) ++
-      options ++ s.project.toVector.flatMap(p => CliWord.of(projectFlag, p)) ++ extra ++ CliWord.of("--") ++ next
+      options ++ s.project.toVector.flatMap(p => CliWord.of(projectFlag, p)) ++ extra ++ instructions ++ CliWord.of("--") ++ next
 
   /** bwrap's arguments that show each of `paths` that exists as empty (see
     * `Backend.Bubblewrap.hidden`).
@@ -1315,7 +1344,8 @@ object Main:
           CliWord.of("--ro-bind", s.home, s.home, "--bind", config.sandboxHome, config.sandboxHome) ++
             fixedMounts(config, config.sandboxHome)
         )
-    ) |+| hide(b.hidden ++ s.extraHidden)
+    ) |+| hide(b.hidden ++ s.extraHidden) |+|
+      IO.pure(s.instructionsDir.toVector.flatMap(d => CliWord.of("--ro-bind", d.host, d.inside)))
 
     val runtimeDir = IO(sys.env.get("XDG_RUNTIME_DIR").filter(_.nonEmpty)).await
     val env = Env(s.env.unwrap + (SandboxEnvVar.Sockets.name -> b.socketDir.toString))
@@ -1881,6 +1911,48 @@ object Main:
     val remoteHosts = RemoteSsh.fromEnv.liftToScript.await.orFail.await
     val remoteStart = startRemote(config, remoteHosts, socketDir).await
     val remote = remoteStart.map(_.commands)
+    // The agents' home in the sandbox.
+    val insideHome = (config.backend, config.access) match
+      case (_: Backend.Bubblewrap, Access.Project(_) | Access.Update) => home
+
+      case (_: Backend.Bubblewrap, Access.Home) => config.sandboxHome
+
+      case (_: Backend.Seatbelt, _) => config.sandboxHome
+    // What the mode and the flags of this session give the agent, as words before its
+    // own arguments (`SessionInstructions`).
+    val instructionsText = (config.instructions, started.variant).mapN((i, variant) =>
+      SessionInstructions.text(
+        i,
+        variant,
+        SessionAdds(extraDirs.map(d => ExtraDir(d.path.unwrap, d.access)), remoteHosts, worker.map(_.session.worker))
+      )
+    )
+    val noDir = Resource.pure[IO, Option[SessionDir]](None)
+    val (instructionsDir, removeInstructionsDir) = (config.instructions, instructionsText)
+      .mapN((i, text) =>
+        config.backend match
+          // Outside the agents' home, and read-only at `instructionsMount` in the sandbox
+          // (`bubblewrap`): no agent can change it.
+          case _: Backend.Bubblewrap =>
+            Resource.eval(socketBase(config.backend)).flatMap {
+              case None => noDir
+
+              case Some(base) =>
+                SessionInstructions.dir(i.way, text, base / "agent-sandbox", os.rel / "instructions", Pid(pid), _ => instructionsMount)
+            }
+
+          // Seatbelt cannot mount a directory: it stays in the agents' home, at the same
+          // path in the sandbox.
+          case _: Backend.Seatbelt =>
+            SessionInstructions.dir(i.way, text, config.sandboxHome, SessionInstructions.homeDirs, Pid(pid), host => host)
+      )
+      .getOrElse(noDir)
+      .allocated
+      .await
+    val instructionWords = (config.instructions, instructionsText)
+      .mapN((i, text) => SessionInstructions.words(i.way, text, instructionsDir))
+      .toVector
+      .flatten
     val scpHosts = remoteStart.toVector.flatMap(_.scpHosts)
     // The answers "for this session" of agent-host-command's dialogs, in a directory of
     // their own: the agent gets `socketDir`. A file of an old session with the same PID
@@ -2002,7 +2074,7 @@ object Main:
         Vector(opener.bin) ++ remote.map(_.bin) ++ remote.map(_.scp.bin).filter(_ => scpHosts.nonEmpty) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++
           sharedMcp.map(_.bin) ++ dirApproval.map(_.bin) ++ worker.map(_.broker.bin),
         CliWord.of(config.program)
-      ) ++ args.unwrap.map(CliWord(_))
+      ) ++ instructionWords ++ args.unwrap.map(CliWord(_))
     def buildCommand(sessionFile: Option[SessionFile]): IO[CommandWords] =
       val resumeEnv = sessionFile.fold(Map.empty[String, String])(f =>
         Map(SandboxEnvVar.SessionFile.name -> f.inside.toString)
@@ -2021,7 +2093,8 @@ object Main:
         approvalSocket = approvalSocket,
         env = Env(baseEnv.unwrap ++ daemonEnv.unwrap ++ remoteAgentEnv.unwrap ++ resumeEnv),
         profile = resolvedProfile,
-        program = baseProgram
+        program = baseProgram,
+        instructionsDir = instructionsDir
       )
       val sandboxIo = config.backend match
         case b: Backend.Bubblewrap => bubblewrap(session, b)
@@ -2051,12 +2124,6 @@ object Main:
     )
     (config.resume, interactive) match
       case (Some(resumeSpec), true) =>
-        val insideHome = (config.backend, config.access) match
-          case (_: Backend.Bubblewrap, Access.Project(_) | Access.Update) => home
-
-          case (_: Backend.Bubblewrap, Access.Home) => config.sandboxHome
-
-          case (_: Backend.Seatbelt, _) => config.sandboxHome
         SessionResume
           .sandboxSessionFile(config.sandboxHome, insideHome, Pid(pid))
           .use { sessionFile =>
@@ -2066,6 +2133,7 @@ object Main:
               progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
               // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
               val status = Proc.foreground(os.proc(cmd.unwrap), cwd, env = hostDirApproveEnv).await
+              removeInstructionsDir.await
               sessionFile.traverse_(sf => SessionResume.printResume(prefix, resumeSpec, sf.host)).await
               status.toExitCode
             }
@@ -2078,5 +2146,7 @@ object Main:
         onceFileToConsume.traverse_(DirPolicy.consumeOnce).liftToScript.await
         progress(msg"Starts the sandbox (nono) and ${config.name} in it.").await
         // In `cwd`: on macOS, the install sandbox cannot read the directory that it started in.
+        // The process stays (exec), thus the directory of the instructions stays until
+        // the next start (`SessionInstructions.dir`).
         Proc.exec(cmd, Some(cwd), env = hostDirApproveEnv).await
   }

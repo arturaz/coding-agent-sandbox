@@ -527,6 +527,14 @@ let
       };
     };
 
+    "session instructions with a key that is not a key" = withAllAgents {
+      programs.agent-sandbox.agents.codex.sessionInstructions.configKey.key = "developer instructions";
+    };
+
+    "session instructions in a file outside the directory" = withAllAgents {
+      programs.agent-sandbox.agents.agy.sessionInstructions.addDir.file = "../AGENTS.md";
+    };
+
     "a summarizer that is not an agent or a profile" = withAllAgents {
       programs.agent-sandbox.summarize.order = [ { agent = "not-an-agent"; } ];
     };

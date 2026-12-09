@@ -31,7 +31,10 @@ The commands of each agent:
   (`Capabilities.summary` in `scala/mains/AgentMode.scala`).
   `claude-mode --details [<mode>] [<flags>]` shows the exact paths, domains
   and commands of a mode, from the settings of its sandbox (`accessOf` in
-  `nix/module/sandbox.nix`). Give the agent's own arguments after `--`
+  `nix/module/sandbox.nix`). It also takes the options of a session (`--ro`,
+  `--rw`, `--ssh-linux`, `--ssh-macos`, `--scp`, `--worker`), and shows what they
+  add. The agent gets the same text at each start (see
+  [What the agent knows of its mode](#what-the-agent-knows-of-its-mode)). Give the agent's own arguments after `--`
   (`claude-mode home -- --resume`). The modes:
   - `sandbox`: the same as `claude`.
   - `home`: the agent reads all of your home, except credentials, and sees the system
@@ -790,6 +793,34 @@ The sandbox unsets the variable, and merges the base with the part of each value
 objects merge, and the lists join. A value that two parts set is an error. A check of
 the flake (`mode-flags`) compares the merged parts of each flag and each pair of flags
 with the settings that the evaluation makes for that variant.
+
+### What the agent knows of its mode
+
+At each start, the sandbox gives the agent the lists of `<agent>-mode --details`
+for its mode, flags and session options: the paths that it reads and writes, the
+domains and their endpoints, the commands that run outside the sandbox, and the
+other ways out, with the dialogs in which you can give it more (a domain, a
+directory, an ssh command). Thus the agent knows what it can do, and what it can
+ask for. `SessionInstructions` in agentsandbox.lib writes the text.
+
+Each agent gets the text in its own way (`programs.agent-sandbox.agents.<agent>.sessionInstructions`):
+
+- Claude Code: in its system prompt, with `--append-system-prompt`. A
+  `--append-system-prompt` that you give comes after it.
+- Codex: as developer instructions, with `-c developer_instructions=...`.
+- agy: it has no flag for its system prompt. The sandbox writes the text into
+  `AGENTS.md` in a directory of the session, and gives the directory with
+  `--add-dir`. agy reads `AGENTS.md` of each directory of its workspace as a rule,
+  which goes into its system prompt. On Linux, the directory is in
+  `$XDG_RUNTIME_DIR/agent-sandbox/instructions/<pid>`, outside the agents' home, and
+  the sandbox shows it read-only at `/run/agent-sandbox/instructions`. Thus no agent
+  can change it. Without `XDG_RUNTIME_DIR`, agy does not get the text. On macOS,
+  Seatbelt cannot show a directory at another path. Thus the directory is in the
+  agents' home (`~/.cache/agent-sandbox/instructions/<pid>`), and an agent with the
+  same home can change it.
+
+The text is for one session. Thus two sessions in different modes do not share it.
+`agent-shell` does not get it.
 
 ## Your own modes
 
