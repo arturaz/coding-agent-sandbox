@@ -40,10 +40,6 @@ enum Protocol derives upickle.default.Reader:
     */
   case AgyStreamJson
 
-/** The ID of a conversation that agy keeps. */
-object AgyConversation extends TextNewtype
-type AgyConversation = AgyConversation.Type
-
 /** An agent, or one of its profiles, that can answer one prompt.
   *
   * @param command
@@ -211,21 +207,7 @@ object Main:
   /** The message of agy's `--input-format stream-json` with `prompt` and `input`, as
     * one line. Each is a block of text.
     */
-  def agyMessage(prompt: Prompt, input: Stdout): String =
-    val blocks = Vector(prompt.unwrap, input.unwrap).map(text => ujson.Obj("type" -> "text", "text" -> text))
-    ujson.Obj("event" -> "user", "message" -> ujson.Obj("content" -> ujson.Arr.from(blocks))).render() + "\n"
-
-  /** The events in `out`, the output of agy's `--output-format stream-json`. */
-  def agyEvents(out: Stdout): Vector[ujson.Value] = out.unwrap.linesIterator.toVector.flatMap(Json.read)
-
-  /** The conversation of agy's answer in `out`: the `init` event and the `result` event
-    * have its ID.
-    */
-  def agyConversation(out: Stdout): Option[AgyConversation] =
-    agyEvents(out)
-      .flatMap(e => e.at("conversation_id").orElse(e.at("result", "conversation_id")).flatMap(_.strOpt))
-      .headOption
-      .map(AgyConversation(_))
+  def agyMessage(prompt: Prompt, input: Stdout): String = AgentStream.agyMessage(Vector(prompt.unwrap, input.unwrap))
 
   /** Removes the conversation that `asked` kept for its answer in `out`. agy has no flag
     * that keeps it from saving one. Only with its ID: `agy conversations clean` without
@@ -235,7 +217,7 @@ object Main:
     case Protocol.Print => IO.unit
 
     case Protocol.AgyStreamJson =>
-      agyConversation(out) match
+      AgentStream.agyConversation(out) match
         case None => warn(msg"${asked.name} gave no conversation ID, thus its saved conversation stays.")
 
         case Some(id) =>
@@ -256,23 +238,9 @@ object Main:
     * none.
     */
   def answerOf(protocol: Protocol, out: Stdout): Either[Message, AgentReply] =
-    val text = protocol match
-      case Protocol.Print => Right(out.unwrap)
-
-      case Protocol.AgyStreamJson =>
-        val result = agyEvents(out)
-          .filter(_.at("event").flatMap(_.strOpt).contains("result"))
-          .lastOption
-          .flatMap(_.at("result"))
-
-        result.toRight(msg"no result event.").flatMap(r =>
-          r.at("status").flatMap(_.strOpt) match
-            case Some("SUCCESS") => r.at("response").flatMap(_.strOpt).toRight(msg"a result without a response.")
-            case Some(status)    => Left(msg"the status $status (${r.at("error").flatMap(_.strOpt).getOrElse("")}).")
-            case None            => Left(msg"a result without a status.")
-        )
-
-    text.map(_.trim).flatMap(t => if t.isEmpty then Left(msg"an empty answer.") else Right(AgentReply(t)))
+    protocol match
+      case Protocol.Print         => AgentStream.reply(out.unwrap)
+      case Protocol.AgyStreamJson => AgentStream.agyReply(out)
 
   /** The answer of `asked`, or None after a warning that says why. */
   def ask(config: Config, asked: Asked, prompt: Prompt, input: Stdout): IO[Option[AgentReply]] =
