@@ -30,6 +30,9 @@
 #   CONFIRM question. Such a profile has no `-mode` and no `-move-settings` command: the
 #   modes of agent-sandbox do not work in the outside sandbox, and the profile does not
 #   use the sandbox's home.
+# - the flag `--worker <name>` of a session (workers.nix): `agent-worker` gives prompts
+#   to a worker agent, which agent-worker-host runs outside the sandbox, in the project.
+#   Not in the home mode, a read-only project, or with only the agent's API.
 # `<agent>-move-settings` moves the agent's settings from the user's home into the
 # sandbox's home. `agent-shell <agent>` starts a shell in the sandbox view of an
 # agent, without consuming one-shot grants. Its prompt starts with the name of the
@@ -140,7 +143,8 @@ let
   # The names of the sockets in the directory `$AGENT_SANDBOX_SOCKETS` of the sandbox:
   # to it, the agent sends a URL to open (`Opener` in agent-sandbox), a command to
   # run outside the sandbox (`HostCommands`), a request for an image of the
-  # clipboard (`Clipboard`), or a shared MCP server request (`SharedMcp`).
+  # clipboard (`Clipboard`), a shared MCP server request (`SharedMcp`), or a request
+  # for its worker (`WorkerBroker`).
   sockets = {
     opener = "open-url.sock";
     hostCommand = "host-command.sock";
@@ -149,6 +153,7 @@ let
     dirApproval = "dir_approval.sock";
     remoteCommand = "remote-command.sock";
     scp = "scp.sock";
+    worker = "worker.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -428,6 +433,123 @@ let
     };
   };
 
+  # How long one request of `agent-worker` waits for the end of a run. Then it asks
+  # again. Shorter than the time limit of an agent's command tool, thus `agent-worker
+  # wait --seconds` can stay below it.
+  workerWait = 60;
+
+  # `agent-worker` in the sandbox of a boss (`--worker`, workers.nix): it sends the
+  # requests of the boss to agent-worker-host.
+  workerClient = scriptsCommand {
+    name = "agent-worker";
+
+    settings = {
+      socket = sockets.worker;
+      waitStep = workerWait;
+    };
+  };
+
+  workerEntries = import ./instance-entry.nix { inherit lib cfg; };
+
+  # The command that starts the worker `w` (`programs.agent-sandbox.workers`), as
+  # `WorkerLaunch` of agent-worker-host has it. A sandbox of a worker has no worker
+  # (`withWorkers`): a worker cannot start a worker, and the settings of a sandbox do
+  # not hold themselves.
+  workerLaunch =
+    w:
+    let
+      name = workerEntries.instanceOf w;
+      inst = cfg.agentInstances.${name};
+      mode = if w.mode == null then "sandbox" else workerEntries.baseMode w;
+
+      sandboxedProgram = lib.getExe (
+        sandboxedMode {
+          inherit name;
+          spec = cfg.agents.${inst.agent};
+          inherit (inst) sandboxHome projectStore profile;
+        } mode { withWorkers = false; }
+      );
+    in
+    if w.mode == null && inst.externallySandboxed then
+      {
+        "$type" = "Main";
+        program = lib.getExe cfg.instanceCommands.${name};
+      }
+    else if w.mode == null then
+      {
+        "$type" = "Main";
+        program = sandboxedProgram;
+      }
+    else
+      {
+        "$type" = "Mode";
+        program = sandboxedProgram;
+        flags = cfg.modeFlags.modes.${mode}.json;
+        variant = w.mode;
+      };
+
+  # The settings of the worker `w` named `workerName`, as `WorkerSpec` of
+  # agent-worker-host has them.
+  workerSpec =
+    workerName: w:
+    let
+      name = workerEntries.instanceOf w;
+      spec = cfg.agents.${cfg.agentInstances.${name}.agent};
+    in
+    {
+      name = workerName;
+      command = if w.mode == null then name else "${name}-mode ${w.mode}";
+      launch = workerLaunch w;
+      args = spec.workerArgs;
+
+      # The names of the cases of `WorkerProtocol` (AgentWorkerHost.scala).
+      protocol =
+        {
+          claudeStreamJson = "ClaudeStreamJson";
+          agyStreamJson = "AgyStreamJson";
+        }
+        .${spec.workerProtocol};
+
+      flags = spec.workerFlags;
+      resume = formatResume spec.resume;
+      inherit (w)
+        model
+        permissionMode
+        allowedTools
+        maxTurns
+        ;
+
+      # The names of the cases of `Effort` (Worker.scala).
+      effort =
+        if w.effort == null then
+          null
+        else
+          {
+            low = "Low";
+            medium = "Medium";
+            high = "High";
+            max = "Max";
+          }
+          .${w.effort};
+
+      timeout = w.timeoutSeconds;
+      maxRuns = w.maxRunsPerSession;
+      preamble = w.promptPreamble;
+    };
+
+  # Outside the sandbox: starts and watches the runs of the workers for the boss.
+  # socat runs it for each connection on `sockets.worker`.
+  workerHost = scriptsCommand {
+    name = "agent-worker-host";
+
+    settings = {
+      # Outside the agents' home: the boss cannot read or change the runs.
+      stateDir = "${state}/workers";
+      waitLimit = workerWait;
+      workers = lib.mapAttrsToList workerSpec cfg.workers;
+    };
+  };
+
   # Linux: when the sandbox stops (`setpriv --pdeathsig` sends TERM), removes each of
   # its arguments that is an empty directory (`projectFixedDirs`). rmdir removes only
   # an empty directory: a file that the user put there stays.
@@ -697,6 +819,7 @@ let
       profile ? null,
       consumeOnce ? true,
       resume ? null,
+      withWorkers ? true,
       ...
     }@args:
     let
@@ -1098,6 +1221,26 @@ let
         else
           null;
 
+      # `--worker` (workers.nix). Not in the home mode or with only the agent's API: the
+      # worker's API gets the prompt. Not in the install sandbox or an MCP daemon sandbox,
+      # and not in the sandbox of a worker (`withWorkers`). `startWorker` in agent-sandbox
+      # also refuses `--worker` when the project is read-only (keeping `worker` dependent
+      # on only one mode flag, `network`, for `parts.split`).
+      worker =
+        if !withWorkers || cfg.workers == { } || homeMode || apiNetwork || updateMode || isMcpDaemon then
+          null
+        else
+          {
+            receiver = lib.getExe workerHost;
+            bin = "${workerClient}/bin";
+            socket = sockets.worker;
+
+            # A cancel waits for the end of the run too, at most `cancelWait` of
+            # agent-worker-host, which is shorter.
+            answerWait = workerWait + 10;
+            workers = lib.attrNames cfg.workers;
+          };
+
       # Shared sandboxed MCP servers (shared-mcp.nix). Not with `apiNetwork`: a server
       # reaches its own domains. Not in the install sandbox, or a daemon sandbox
       # itself.
@@ -1356,6 +1499,7 @@ let
       settings = {
         inherit name;
         flags = cfg.modeFlags.help;
+        workers = lib.attrNames cfg.workers;
 
         modes = lib.mapAttrsToList (mode: m: {
           name = mode;

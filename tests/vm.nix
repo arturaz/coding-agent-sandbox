@@ -1,7 +1,8 @@
 # A NixOS VM in which a user runs `agent-shell claude` (the package of standalone.nix,
 # no Home Manager), and vm.py checks what the sandbox shows and lets through. The
 # machine has an ssh server for a mode with ssh, for git over ssh (`gitReadOnlyRepos`),
-# and for ssh and scp to a host (`--ssh-linux`, `--scp`).
+# and for ssh and scp to a host (`--ssh-linux`, `--scp`). A worker without the sandbox
+# (mock-worker.sh) is for a boss with `--worker`.
 {
   pkgs,
   mkAgentSandbox,
@@ -210,6 +211,7 @@ let
           enabledAgents = [
             "fake"
             "profiled"
+            "mockworker"
           ];
 
           profiles.profiled = {
@@ -217,6 +219,39 @@ let
             two = { };
             external.externallySandboxed = true;
           };
+
+          # The worker of a boss (`fake-mode --worker mock`): a profile without the
+          # sandbox, as an agent in an outside sandbox has.
+          profiles.mockworker = {
+            box.default = true;
+            ext.externallySandboxed = true;
+          };
+
+          workers.mock = {
+            agent = "mockworker";
+            profile = "ext";
+            maxTurns = 5;
+            timeoutSeconds = 120;
+            maxRunsPerSession = 4;
+            promptPreamble = "PREAMBLE";
+          };
+
+          agents.mockworker =
+            let
+              mock = pkgs.writeShellScriptBin "mockworker" (builtins.readFile ./mock-worker.sh);
+            in
+            {
+              program = mock;
+              unsandboxed = mock;
+              settings = [ ".mockworker" ];
+              workerArgs = [ "-p" ];
+              workerFlags.maxTurns = "--max-turns";
+
+              resume = {
+                flag = "--resume";
+                join = "space";
+              };
+            };
 
           # Plain text that the test can read, from the jj that the review puts first on
           # PATH.

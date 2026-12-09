@@ -336,9 +336,16 @@ object Unsandboxed:
   *   The agent's command (`claude`).
   * @param flags
   *   The flags of the modes, with their help.
+  * @param workers
+  *   The workers that `--worker` can give (`programs.agent-sandbox.workers`).
   */
-final case class Settings(name: CommandName, flags: Vector[FlagHelp], modes: Vector[SandboxedMode], unsandboxed: Unsandboxed)
-    derives upickle.default.Reader
+final case class Settings(
+    name: CommandName,
+    flags: Vector[FlagHelp],
+    modes: Vector[SandboxedMode],
+    unsandboxed: Unsandboxed,
+    workers: Vector[WorkerName]
+) derives upickle.default.Reader
 
 /** The settings, with each mode without flags and with each flag.
   *
@@ -349,8 +356,16 @@ final case class Settings(name: CommandName, flags: Vector[FlagHelp], modes: Vec
   * @param modes
   *   The modes with the sandbox in the order of `--help`: `sandbox` first, then from the
   *   least danger.
+  * @param workers
+  *   The workers that `--worker` can give.
   */
-final case class Config(name: CommandName, flags: Vector[FlagHelp], modes: Vector[ShownMode], unsandboxed: Unsandboxed):
+final case class Config(
+    name: CommandName,
+    flags: Vector[FlagHelp],
+    modes: Vector[ShownMode],
+    unsandboxed: Unsandboxed,
+    workers: Vector[WorkerName]
+):
 
   /** The names that the user can give: also `unsandboxed`, when it is off. Then the
     * error tells why.
@@ -408,7 +423,8 @@ object Config:
           settings.name,
           settings.flags,
           modes.sortBy(_.name.unwrap).sortBy(_.base.summary.danger.ordinal).sortBy(_.name != ModeName.sandbox),
-          settings.unsandboxed
+          settings.unsandboxed,
+          settings.workers
         )
       )
 
@@ -422,10 +438,16 @@ final case class HelpRow(term: Help, text: Help)
 /** What agent-mode does. */
 enum Action:
   /** Start the agent in `mode` with the flags `flags`, with extra `--ro`/`--rw`
-    * directories, and the hosts of `--ssh-linux`, `--ssh-macos` and `--scp`. The agent
-    * gets the words after `--`.
+    * directories, the hosts of `--ssh-linux`, `--ssh-macos` and `--scp`, and the worker
+    * of `--worker` (None: no worker). The agent gets the words after `--`.
     */
-  case Start(mode: ModeName, flags: Vector[FlagName], extraDirs: ExtraDirInputs, remoteHosts: RemoteHosts)
+  case Start(
+      mode: ModeName,
+      flags: Vector[FlagName],
+      extraDirs: ExtraDirInputs,
+      remoteHosts: RemoteHosts,
+      worker: Option[WorkerName]
+  )
 
   /** Show the exact access of `mode` with the flags `flags`. None: of all modes without
     * flags, or of the mode `sandbox` with flags.
@@ -457,6 +479,24 @@ object Main:
   /** The modes of the settings. Without them, none: then the command fails anyway. */
   def modeChoice(config: Option[Config]): Choice[ModeName] =
     Choice.named(Noun("mode"), config.toVector.flatMap(_.names))
+
+  /** The workers of the settings. Without them, none: then `--worker` fails. */
+  def workerChoice(config: Option[Config]): Choice[WorkerName] =
+    Choice.named(Noun("worker"), config.toVector.flatMap(_.workers))
+
+  /** Why `--worker` does not go with the mode of `files` and `network`. None: it goes.
+    * The worker writes the project, and a worker's API gets the project.
+    */
+  def whyNoWorker(files: ModeFiles, network: Reach): Option[Message] = (files, network) match
+    case (ModeFiles.Home, _) => Some(msg"--worker cannot be used with a mode that reads your home: the worker works in a project.")
+
+    case (ModeFiles.ProjectReadOnly, _) =>
+      Some(msg"--worker cannot be used with --read-only: the worker changes the project.")
+
+    case (ModeFiles.Project, Reach.Api) =>
+      Some(msg"--worker cannot be used with --offline: the worker reaches more than the agent's API.")
+
+    case (ModeFiles.Project, Reach.Listed | Reach.Open) => None
 
   /** The danger of the sandbox mode with the flag `flag`. None: the sandbox mode does
     * not take the flag.
@@ -556,6 +596,12 @@ object Main:
           Help("--scp <host>"),
           Help("Let the agent copy files to and from this host with scp (`scp <file> <host>:<path>`), with your ssh settings. Each copy asks you first. Not with the home mode or --offline.")
         ),
+        HelpRow(
+          Help("--worker <name>"),
+          Help(
+            show"🟠 danger: high. Let the agent give prompts to this worker agent (`agent-worker run`), which works in the project outside this sandbox, with its own access (programs.agent-sandbox.workers: ${config.fold("none")(c => if c.workers.isEmpty then "none" else c.workers.mkString(", "))}). Its runs need no question. Not with the home mode, --read-only or --offline."
+          )
+        ),
         HelpRow(Help("--details [<mode>]"), Help("Show the exact paths, domains and commands of each mode, or of one mode with its flags."))
       )
     )
@@ -593,7 +639,12 @@ object Main:
       Opts.argument[ModeName]()(using mode.argument).withDefault(ModeName.sandbox),
       flags,
       DirPolicy.extraDirOpts,
-      RemoteSsh.opts
+      RemoteSsh.opts,
+      Opts
+        .option[WorkerName](Worker.flag.unwrap, "Let the agent give prompts to this worker agent (agent-worker).")(using
+          workerChoice(config).argument
+        )
+        .orNone
     ).mapN(Action.Start.apply)
     val details = (
       Opts
@@ -611,7 +662,8 @@ object Main:
   val command: Command[Args] = commandFor(None)
 
   /** The command line for completion, with the modes of the settings. */
-  def spec(config: Option[Config]): CliSpec[Args] = CliSpec(commandFor(config), modeChoice(config).choices)
+  def spec(config: Option[Config]): CliSpec[Args] =
+    CliSpec(commandFor(config), modeChoice(config).choices |+| workerChoice(config).choices)
 
   val readConfig: os.Path => ScriptT[Config] = file =>
     Service.readUserConfig[Settings](file).flatMap(s => Config.of(s).leftMap(why => msg"$file: $why").orFail)
@@ -621,8 +673,9 @@ object Main:
     if entries.isEmpty then Vector.empty else Vector(Help(show"  $title:")) ++ entries.map(e => Help(show"    $e"))
 
   /** The exact access of a variant of a mode with the sandbox, for `--details`. */
-  def detailsOf(v: Variant): Help =
+  def detailsOf(v: Variant, workers: Vector[WorkerName]): Help =
     val a = v.details.access
+    val c = v.details.capabilities
     val title = Help(show"${v.variant.name} (danger: ${v.summary.danger})")
     val network = a.domains match
       case None => Vector(Help("all domains"))
@@ -634,6 +687,12 @@ object Main:
 
     val commands =
       a.hostCommands.map(c => Help(c.verbs.fold(c.name.show)(v => show"${c.name}: ${v.mkString(", ")}")))
+    val workerLine =
+      Option.when(workers.nonEmpty && whyNoWorker(c.files, c.network).isEmpty)(
+        Place(
+          show"with --worker <name>, a worker agent that works in the project outside the sandbox, with its own access, without a question for each run: ${workers.mkString(", ")} (programs.agent-sandbox.workers)"
+        )
+      )
     val body =
       section(Noun("Read-write"), a.readWrite) ++
         section(Noun("Read-only"), a.readOnly.places) ++
@@ -641,7 +700,7 @@ object Main:
         section(Noun("Network, through nono's proxy (HTTP and HTTPS only)"), network) ++
         section(Noun("TCP servers"), a.tcp) ++
         section(Noun("Commands that run outside the sandbox, as you"), commands) ++
-        section(Noun("Other ways out of the sandbox"), a.other.places)
+        section(Noun("Other ways out of the sandbox"), a.other.places ++ workerLine)
     Help((Vector(title) ++ body).map(_.unwrap).mkString("\n"))
 
   /** The exact access of the mode without the sandbox, for `--details`. */
@@ -654,14 +713,14 @@ object Main:
     * has, or of the mode `sandbox` with flags.
     */
   def details(config: Config, mode: Option[ModeName], flags: Vector[FlagName]): ScriptT[Vector[Help]] =
-    val all = config.modes.map(m => detailsOf(m.base))
+    val all = config.modes.map(m => detailsOf(m.base, config.workers))
     (mode, config.unsandboxed) match
       case (None, Unsandboxed.On(_)) if flags.isEmpty  => (all :+ unsandboxedDetails).pure[ScriptT]
       case (None, Unsandboxed.Off(_)) if flags.isEmpty => all.pure[ScriptT]
-      case (None, _)                                   => config.variant(ModeName.sandbox, flags).map(v => Vector(detailsOf(v)))
+      case (None, _)                                   => config.variant(ModeName.sandbox, flags).map(v => Vector(detailsOf(v, config.workers)))
       case (Some(ModeName.unsandboxed), Unsandboxed.On(_)) =>
         noFlagsUnsandboxed(flags).as(Vector(unsandboxedDetails))
-      case (Some(m), _) => config.variant(m, flags).map(v => Vector(detailsOf(v)))
+      case (Some(m), _) => config.variant(m, flags).map(v => Vector(detailsOf(v, config.workers)))
 
   /** Fails when `flags` are given to the mode without the sandbox: it has all already. */
   def noFlagsUnsandboxed(flags: Vector[FlagName]): ScriptT[Unit] =
@@ -673,7 +732,7 @@ object Main:
     val SplitArgs(own, agentArgs) = CliArgs.split(cliArgs)
     val WithSettings(config, args) = Service.parseWithSettings(readConfig, commandFor, own).await
     args.action match
-      case Action.Start(m, flags, extraDirs, remoteHosts) =>
+      case Action.Start(m, flags, extraDirs, remoteHosts, worker) =>
         val chosen = (m, config.unsandboxed) match
           case (ModeName.unsandboxed, Unsandboxed.On(p)) =>
             noFlagsUnsandboxed(flags).await
@@ -681,11 +740,16 @@ object Main:
             failUnless(remoteHosts.isEmpty)(
               msg"--ssh-linux, --ssh-macos and --scp cannot be used with unsandboxed mode: it has all of ssh already."
             ).await
+            failUnless(worker.isEmpty)(
+              msg"--worker cannot be used with unsandboxed mode: the agent starts the worker's command itself."
+            ).await
             Chosen(p, None, ModeVariant(m, Vector.empty, Vector.empty))
 
           case _ =>
             val v = config.variant(m, flags).await
-            Chosen(v.mode.program, Some(v.details.capabilities.files), v.variant)
+            val c = v.details.capabilities
+            worker.flatMap(_ => whyNoWorker(c.files, c.network)).traverse_(fail[Unit]).await
+            Chosen(v.mode.program, Some(c.files), v.variant)
         failUnless(!extraDirs.nonEmpty || !chosen.readsHome)(
           msg"--ro and --rw cannot be used with mode $m because it reads your home."
         ).await
@@ -695,9 +759,12 @@ object Main:
             val home = IO(os.home).liftToScript.await
             val cwd = IO(os.pwd).liftToScript.await
             DirPolicy.extraDirsEnv(extraDirs, home, cwd).await
-        val resumeEnv = SessionResume.prefixEnv(SessionResume.modePrefix(config.name, chosen.variant, extraDirs, remoteHosts))
+        val resumeEnv =
+          SessionResume.prefixEnv(SessionResume.modePrefix(config.name, chosen.variant, extraDirs, remoteHosts, worker))
         val flagsEnv = ModeFlagsEnv.env(chosen.variant.added)
-        val env = Env(extraEnv.unwrap ++ resumeEnv.unwrap ++ flagsEnv.unwrap ++ RemoteSsh.env(remoteHosts).unwrap)
+        val env = Env(
+          extraEnv.unwrap ++ resumeEnv.unwrap ++ flagsEnv.unwrap ++ RemoteSsh.env(remoteHosts).unwrap ++ Worker.env(worker).unwrap
+        )
         Proc.exec(CommandWords(Vector(chosen.program.toString) ++ agentArgs.unwrap), env = env).await
 
       case Action.Details(only, flags) =>

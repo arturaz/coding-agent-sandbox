@@ -27,6 +27,8 @@ object Main extends ScriptApp:
     Subcommand.machine(CommandName("agent-git-ssh"), Help("fetch a listed git repository over ssh from a coding agent's sandbox (nix/module/git-ssh.nix)"), agentsandbox.git_ssh.Main.program, agentsandbox.git_ssh.Main.command),
     Subcommand.machine(CommandName("agent-scp"), Help("copy a file between a coding agent's sandbox and a remote host with scp, after the user allows it (nix/module/sandbox.nix)"), agentsandbox.scp.Main.program, agentsandbox.scp.Main.command),
     Subcommand.machine(CommandName("agent-scp-ssh"), Help("connect scp in a coding agent's sandbox to the SFTP server of a host, through agent-host-command (nix/module/sandbox.nix)"), agentsandbox.scp.Ssh.program, agentsandbox.scp.Ssh.command),
+    Subcommand.machine(CommandName("agent-worker"), Help("give a prompt to the worker agent of a boss agent's session, from its sandbox (nix/module/workers.nix)"), agentsandbox.worker.Main.program, agentsandbox.worker.Main.command, agentsandbox.worker.Main.effortChoice.choices),
+    Subcommand.machine(CommandName("agent-worker-host"), Help("start and watch the runs of a worker agent for its boss, outside the boss's sandbox (nix/module/workers.nix)"), agentsandbox.worker.Host.program, agentsandbox.worker.Host.command),
     Subcommand.machine(CommandName("agent-git-ssh-host"), Help("fetch a listed git repository over ssh for a coding agent, outside its sandbox (nix/module/git-ssh.nix)"), agentsandbox.git_ssh.Host.program, agentsandbox.git_ssh.Host.command)
   )
 

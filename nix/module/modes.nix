@@ -96,6 +96,7 @@ let
     "ssh-linux"
     "ssh-macos"
     "scp"
+    "worker"
   ];
 
   # The text of `--help`: one line that ends with a period.

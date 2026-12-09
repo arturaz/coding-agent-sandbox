@@ -1,6 +1,7 @@
 # An entry of the settings that names an agent, one of its profiles and one of the modes
-# (`summarize.order` in summarize.nix): its options, the agent instance that it names
-# (`agentInstances`, profiles.nix), and why it names none.
+# (`summarize.order` in summarize.nix, `workers.<name>` in workers.nix): its options,
+# the agent instance that it names (`agentInstances`, profiles.nix), and why it names
+# none.
 { lib, cfg }:
 let
   inherit (lib) types;
@@ -46,6 +47,9 @@ rec {
       ) cfg.agentInstances;
     in
     if matches == { } then null else lib.head (lib.attrNames matches);
+
+  # The mode of `e` without its flags (`sandbox` of `sandbox+open`).
+  baseMode = e: lib.head (lib.splitString "+" e.mode);
 
   # What is wrong with `e`, the entry at the option `at`, as messages. `can` says
   # whether the instance of this name can do the work. `cannot e` says why not: it

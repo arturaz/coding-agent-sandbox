@@ -1040,3 +1040,88 @@ with subtest("interactive sessions print a copy-pasteable resume command"):
             """
         )
     )
+
+with subtest("a boss with --worker runs its worker outside the sandbox, in the project"):
+    # After the subtest of ssh: the commands outside the sandbox need XDG_RUNTIME_DIR.
+    def boss(script: str, mode: str = "", flags: str = "--worker mock", cwd: str = "~/project") -> str:
+        return as_alice(f"cd {cwd} && fake-mode {mode} {flags} -- {shlex.quote(script)} 2>&1")
+
+    machine.succeed(as_alice("mkdir -p ~/project/sub && rm -rf ~/project/.mock-worker"))
+
+    # Without --worker, the sandbox has no agent-worker, and the boss cannot read the runs.
+    machine.fail(as_alice("cd ~/project && fake 'command -v agent-worker'"))
+
+    # Not with the home mode, --read-only or --offline, nor with a worker that the
+    # settings do not have.
+    for mode, flags, cwd, why in [
+        ("home", "--worker mock", "~", "reads your home"),
+        ("", "--read-only --worker mock", "~/project", "--read-only"),
+        ("", "--offline --worker mock", "~/project", "--offline"),
+        ("", "--worker not-a-worker", "~/project", "not-a-worker"),
+    ]:
+        out = machine.fail(boss("true", mode, flags, cwd))
+        assert why in out, f"--worker {flags} in {mode or 'sandbox'}: {out}"
+
+    # Two runs in one session, the second in the session of the first. A limit of turns
+    # above the worker's, a second run while one goes on, and a run after the limit of
+    # runs fail. A cancel stops a run.
+    boss_script = r"""
+set -eu
+first=$(echo "first task" | agent-worker run)
+printf '%s\n' "$first"
+id=$(printf '%s\n' "$first" | sed -n 's/^Session: \([0-9a-f-]*\)\. .*/\1/p')
+test -n "$id"
+echo "second task" | agent-worker run --session "$id"
+agent-worker status --json
+if echo x | agent-worker run --max-turns 9 2>&1; then echo "a limit of turns above the worker's"; exit 1; fi
+echo SLEEP | agent-worker start
+if echo again | agent-worker start 2>&1; then echo "a second run while one goes on"; exit 1; fi
+agent-worker cancel || true
+echo fourth | agent-worker run
+if echo fifth | agent-worker run 2>&1; then echo "a run after the limit of runs"; exit 1; fi
+test ! -e ~/.local/state/agent-sandbox/workers
+"""
+    machine.succeed(as_alice(f"cat > ~/project/.boss.sh <<'EOF'\n{boss_script}\nEOF"))
+    out = machine.succeed(boss("bash /home/alice/project/.boss.sh", cwd="~/project/sub"))
+    for expected in [
+        "Run 1 of mock: completed",
+        "Session: 99999999-0000-0000-0000-000000000001.",
+        "Run 2 of mock: completed",
+        "--max-turns 9 is more than the limit",
+        "Run 3 goes on",
+        "Run 3 of mock: cancelled",
+        "Run 4 of mock: completed",
+        "maxRunsPerSession",
+    ]:
+        assert expected in out, f"{expected!r} not in the output of the boss: {out}"
+
+    # The worker ran in the project, not in the boss's directory, with the preamble only
+    # in a new session, with the limit of turns and the session of the settings, and
+    # without the variables of agent-sandbox or agent-worker.
+    def mock(name: str) -> str:
+        return machine.succeed(as_alice(f"cat ~/project/.mock-worker/{name}")).strip()
+
+    assert mock("cwd-1") == "/home/alice/project", mock("cwd-1")
+    assert mock("prompt-1").startswith("PREAMBLE"), mock("prompt-1")
+    assert mock("prompt-2") == "second task", mock("prompt-2")
+    assert "--max-turns 5" in mock("args-1") and "--resume" not in mock("args-1"), mock("args-1")
+    assert "--resume 99999999-0000-0000-0000-000000000001" in mock("args-2"), mock("args-2")
+    for run in ["1", "2"]:
+        assert mock(f"env-{run}") == "", mock(f"env-{run}")
+        assert mock(f"agent-worker-{run}") == "", mock(f"agent-worker-{run}")
+    machine.fail("pgrep -u alice -f 'sleep 600'")
+
+    # Outside the sandbox, each run keeps its request, events and result.
+    machine.succeed(as_alice(
+        "cd ~/.local/state/agent-sandbox/workers/*/*/1"
+        " && test -s request.json && test -s events.jsonl && grep -q Completed result.json"
+    ))
+
+    # When the session of the boss ends, its run stops.
+    machine.succeed(as_alice("rm -rf ~/project/.mock-worker"))
+    machine.succeed(boss("echo SLEEP | agent-worker start"))
+    machine.wait_until_succeeds(
+        as_alice("grep -l SessionEnded ~/.local/state/agent-sandbox/workers/*/*/1/result.json"), timeout=30
+    )
+    machine.fail("pgrep -u alice -f 'sleep 600'")
+    machine.succeed(as_alice("rm -rf ~/project/.mock-worker ~/project/.boss.sh ~/project/sub"))

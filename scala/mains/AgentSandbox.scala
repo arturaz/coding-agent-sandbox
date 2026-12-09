@@ -34,6 +34,8 @@
 //   read-only commands of the host's system. With these flags or `--scp <host>`, copies
 //   with scp after a dialog. See `RemoteCommands` and `ScpCopies`.
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
+// - with `--worker <name>`, `agent-worker`, which gives prompts to a worker agent
+//   outside the sandbox. See `WorkerBroker`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
 // It refuses to run in the home directory or above it, because then the project would
@@ -611,6 +613,38 @@ final case class SharedMcp(receiver: os.Path, bin: os.Path, socket: os.RelPath) 
   */
 final case class GitSsh(receiver: os.Path, socket: os.RelPath, answerWait: Seconds) derives upickle.default.Reader
 
+/** Runs the worker agent of `--worker <name>` for the agent (agent-worker-host,
+  * nix/module/workers.nix). It works as `HostCommands` does: socat listens on a socket
+  * and runs `receiver` for each connection. `bin`, first in the agent's `PATH`, has
+  * `agent-worker`, which sends a request to the socket. Without `--worker`, the
+  * sandbox does not use it.
+  *
+  * @param receiver
+  *   agent-worker-host, with the workers of the settings.
+  * @param bin
+  *   A directory with `agent-worker`.
+  * @param socket
+  *   The socket's name in `$AGENT_SANDBOX_SOCKETS`.
+  * @param answerWait
+  *   How long socat waits for an answer: longer than one wait of agent-worker-host.
+  * @param workers
+  *   The workers that `--worker` can give.
+  */
+final case class WorkerBroker(
+    receiver: os.Path,
+    bin: os.Path,
+    socket: os.RelPath,
+    answerWait: Seconds,
+    workers: Vector[WorkerName]
+) derives upickle.default.Reader
+
+/** The worker of a session after the checks.
+  *
+  * @param session
+  *   What agent-worker-host gets: the worker, the session and the project.
+  */
+final case class WorkerStart(broker: WorkerBroker, session: WorkerSession)
+
 /** Asks the user about access to a directory outside the project (agent-dir-approve).
   *
   * @param receiver
@@ -699,6 +733,10 @@ final case class Config(
     sharedMcp: Option[SharedMcp],
     /** None: git fetches no repository over ssh (no `gitReadOnlyRepos`, or no `nix`). */
     gitSsh: Option[GitSsh],
+    /** None: the mode takes no `--worker` (no workers, the home mode, a read-only
+      * project, only the agent's API, or the sandbox of a worker itself).
+      */
+    worker: Option[WorkerBroker],
     /** Runs in the sandbox before the agent, and gives the Java programs the agent's
       * home and nono's proxy (nix/module/inside/java-network.sh).
       */
@@ -1216,7 +1254,7 @@ object Main:
     // The sockets of the session, each at its name in `socketDir`.
     val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.remoteCommands.map(_.socket) ++
       config.remoteCommands.map(_.scp.socket) ++ config.clipboard.map(_.socket) ++ config.sharedMcp.map(_.socket) ++
-      config.gitSsh.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
+      config.gitSsh.map(_.socket) ++ config.dirApproval.map(_.socket) ++ config.worker.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1662,6 +1700,41 @@ object Main:
         Some(RemoteStart(remote, scpHosts))
       }
 
+  /** The worker of `wanted` (`--worker`) for the session of the sandbox `pid` in
+    * `project`. None without a worker. Fails when the mode does not take a worker, when
+    * the settings do not have it, or when there is no socket directory.
+    */
+  def startWorker(
+      config: Config,
+      wanted: Option[WorkerName],
+      socketDir: Option[os.Path],
+      project: Option[os.Path],
+      pid: Pid
+  ): ScriptT[Option[WorkerStart]] =
+    wanted.traverse(name =>
+      async[ScriptT] {
+        val writableProject = config.access match
+          case Access.Project(DirAccess.ReadWrite)                              => true
+          case Access.Project(DirAccess.ReadOnly) | Access.Home | Access.Update => false
+        val broker = config.worker
+          .filter(_ => writableProject)
+          .toRight(
+            msg"${config.name} does not take --worker: it reads your home, does not change the project, or sends data only to the agent's API."
+          )
+          .orFail
+          .await
+        failUnless(broker.workers.contains(name))(
+          msg"The settings have no worker $name (there are: ${broker.workers.mkString(", ")})."
+        ).await
+        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus --worker cannot work.").await
+        val root = project.toRight(msg"--worker needs a project.").orFail.await
+        val millis = IO.realTime.liftToScript.await.toMillis
+        val id = WorkerSessionId.parse(show"$pid-$millis").orFail.await
+        progress(msg"The agent gives prompts to the worker $name with agent-worker. It works in $root outside the sandbox.").await
+        WorkerStart(broker, WorkerSession(name, id, pid, root))
+      }
+    )
+
   /** Resolves Nix, saved, one-shot, and CLI `--ro`/`--rw` directories for a session. */
   def resolveExtraDirs(
       config: Config,
@@ -1803,6 +1876,8 @@ object Main:
         IO.blocking(os.makeDir.all(dir, perms = "rwx------")).attempt.map(_.toOption.as(dir))
       ))
     val socketDir = sessionDir(os.rel / show"$pid").await
+    val wantedWorker = Worker.take.liftToScript.await.orFail.await
+    val worker = startWorker(config, wantedWorker, socketDir, project, Pid(pid)).await
     val remoteHosts = RemoteSsh.fromEnv.liftToScript.await.orFail.await
     val remoteStart = startRemote(config, remoteHosts, socketDir).await
     val remote = remoteStart.map(_.commands)
@@ -1886,6 +1961,11 @@ object Main:
       )
     def dirApprovalOutside(next: Vector[CliWord]): Vector[CliWord] =
       dirApproval.fold(next)(d => listen(socketDir.map(_ / d.socket), d.receiver, d.answerWait, next))
+    // Without `stderr`: the connection carries only the request and the answer.
+    def workerOutside(next: Vector[CliWord]): Vector[CliWord] =
+      worker.fold(next)(w =>
+        listen(socketDir.map(_ / w.broker.socket), w.broker.receiver, w.broker.answerWait, next, includeStderr = false)
+      )
     def approvalOutside(next: Vector[CliWord]): Vector[CliWord] =
       config.approval.fold(next)(a => listen(approvalSocket, a.receiver, a.timeout, next))
     // macOS: the profile of a project keeps its session out of the other projects'
@@ -1920,7 +2000,7 @@ object Main:
         config.forwarding.shell,
         opener,
         Vector(opener.bin) ++ remote.map(_.bin) ++ remote.map(_.scp.bin).filter(_ => scpHosts.nonEmpty) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++
-          sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
+          sharedMcp.map(_.bin) ++ dirApproval.map(_.bin) ++ worker.map(_.broker.bin),
         CliWord.of(config.program)
       ) ++ args.unwrap.map(CliWord(_))
     def buildCommand(sessionFile: Option[SessionFile]): IO[CommandWords] =
@@ -1951,17 +2031,23 @@ object Main:
         CommandWords(
           openerOutside(
             hostCommandsOutside(
-              remoteOutside(scpOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox)))))))
+              remoteOutside(
+                scpOutside(
+                  clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(workerOutside(approvalOutside(sandbox))))))
+                )
+              )
             )
           )
             .map(_.unwrap)
         )
       )
-    // For the programs outside the sandbox: agent-dir-approve and agent-host-command.
+    // For the programs outside the sandbox: agent-dir-approve, agent-host-command and
+    // agent-worker-host.
     val hostDirApproveEnv = Env(
       project.map(p => SandboxEnvVar.Project.name -> p.toString).toMap ++
         Option.when(config.network == Network.Open)(SandboxEnvVar.OpenNetwork.name -> "1") ++
-        remoteEnv.unwrap
+        remoteEnv.unwrap ++
+        worker.fold(Map.empty[String, String])(w => Worker.sessionEnv(w.session).unwrap)
     )
     (config.resume, interactive) match
       case (Some(resumeSpec), true) =>

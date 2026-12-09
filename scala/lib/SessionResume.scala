@@ -49,6 +49,11 @@ object AgentSessionId
 
   given Show[AgentSessionId] = Show.show(_.unwrap)
 
+  /** upickle reads only a UUID: else the reading fails with the error. */
+  given upickle.default.ReadWriter[AgentSessionId] = upickle.default
+    .readwriter[String]
+    .bimap(_.unwrap, raw => parse(raw).getOrElse(throw IllegalArgumentException(InvalidUuid(raw).toString)))
+
   /** Parses `raw` (trimmed) as a UUID [[AgentSessionId]]. */
   def parse(raw: String): Option[AgentSessionId] = make(raw.trim).toOption
 type AgentSessionId = AgentSessionId.Type
@@ -65,19 +70,21 @@ final case class SessionFile(host: os.Path, inside: os.Path)
 object SessionResume:
 
   /** The outer command words for `<agent>-mode <mode>` with the flags of `variant`, any
-    * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-linux`,
-    * `--ssh-macos`, `--scp`).
+    * `--ro`/`--rw` flags, the flags of `remoteHosts` (`--ssh-linux`, `--ssh-macos`,
+    * `--scp`), and `--worker` (None: no worker).
     */
   def modePrefix(
       agent: CommandName,
       variant: ModeVariant,
       extraDirs: ExtraDirInputs,
-      remoteHosts: RemoteHosts
+      remoteHosts: RemoteHosts,
+      worker: Option[WorkerName]
   ): Vector[CliWord] =
     Vector(CliWord(show"$agent-mode"), CliWord(variant.mode.show)) ++ variant.words ++
       extraDirs.readOnly.flatMap(d => Vector(CliWord("--ro"), CliWord(d.unwrap))) ++
       extraDirs.readWrite.flatMap(d => Vector(CliWord("--rw"), CliWord(d.unwrap))) ++
-      remoteHosts.words :+
+      remoteHosts.words ++
+      Worker.words(worker) :+
       CliWord("--")
 
   /** Environment encoding `words` in [[SandboxEnvVar.ResumePrefix]]. */

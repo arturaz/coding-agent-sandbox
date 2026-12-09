@@ -55,6 +55,12 @@ enum SandboxEnvVar(val envVar: EnvVar):
   /** Session ID file inside the sandbox, for the status line. */
   case SessionFile extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SESSION_FILE"))
 
+  /** The worker of `--worker`, from agent-mode to agent-sandbox. */
+  case Worker extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_WORKER"))
+
+  /** The session of a boss agent with a worker, from agent-sandbox to agent-worker-host. */
+  case WorkerSession extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_WORKER_SESSION"))
+
   /** Loopback TCP port inside a shared MCP daemon sandbox. */
   case McpPort extends SandboxEnvVar(EnvVar("AGENT_MCP_PORT"))
 
@@ -67,7 +73,8 @@ enum SandboxEnvVar(val envVar: EnvVar):
   /** Whether a peer MCP daemon must unset this variable before it starts. */
   def clearForPeerDaemon: Boolean = this match
     case Flags | ResumePrefix | ExtraDirs | Project | OpenNetwork | Remote | SshSessionRules | ScpSessionRules |
-        ScpHosts | ScpRequest | Sockets | Name | Mode | SshHosts | SessionFile | McpPort | McpWorkspace =>
+        ScpHosts | ScpRequest | Sockets | Name | Mode | SshHosts | SessionFile | Worker | WorkerSession | McpPort |
+        McpWorkspace =>
       true
 
     // DaemonManager sets this explicitly in `env` for the spawned daemon.
@@ -75,6 +82,9 @@ enum SandboxEnvVar(val envVar: EnvVar):
 
 object SandboxEnvVar:
   given Show[SandboxEnvVar] = Show.show(_.name)
+
+  /** All variables. A worker agent gets none of them (agent-worker-host). */
+  val all: Vector[EnvVar] = values.toVector.map(_.envVar)
 
   /** All variables to unset when spawning a peer MCP daemon. */
   val peerDaemonUnset: Vector[EnvVar] = values.toVector.filter(_.clearForPeerDaemon).map(_.envVar)

@@ -90,6 +90,12 @@ about the other commands. `agent-approvals` also prints these saved rules as Nix
 host. A dialog asks you about each copy, unless a rule
 (`programs.agent-sandbox.approvals.scp.rules`) decides it.
 
+With `--worker <name>` (to `<agent>-mode`), the agent (the boss) gives tasks to a
+worker agent of `programs.agent-sandbox.workers` with `agent-worker`. The worker works
+in the project outside the boss's sandbox, with its own access. The boss examines the
+changes, runs the checks, and continues the worker's session until the work is done.
+See docs/agent-sandbox.md.
+
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent
 gets only the images of the clipboard, never its text. It is off by default: the agent

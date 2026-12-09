@@ -31,8 +31,10 @@
 #   read-only (`programs.agent-sandbox.gitReadOnlyRepos`).
 # - summarize.nix: `agent-summarize`, which asks the agents in a set order for a
 #   summary of a text.
+# - workers.nix: the workers of a boss agent (`<agent>-mode --worker <name>`,
+#   `agent-worker`).
 # - instance-entry.nix: an entry that names an agent, a profile and a mode
-#   (summarize.nix).
+#   (summarize.nix, workers.nix).
 # - lib.nix: the access to a domain (all requests, or only some).
 # - home-paths.nix: the paths of the user's home (`~/...`) in the settings.
 # - sandbox-settings.nix: what all agents get (paths, environment, network domains).
@@ -81,6 +83,7 @@ in
     ./shared-mcp.nix
     ./git-ssh.nix
     ./summarize.nix
+    ./workers.nix
   ];
 
   options.programs.agent-sandbox = {
@@ -328,6 +331,53 @@ in
                 it for an agent that does not read its input in its print mode.
               '';
             };
+
+            workerArgs = lib.mkOption {
+              type = types.nullOr (types.listOf types.str);
+              default = null;
+
+              description = ''
+                The arguments that make the agent do one prompt with its tools and stop,
+                as a worker of a boss agent (workers.nix). `workerProtocol` says where the
+                prompt goes and how the output is read. Null: the agent cannot be a
+                worker.
+              '';
+            };
+
+            workerProtocol = lib.mkOption {
+              type = types.enum [
+                "claudeStreamJson"
+                "agyStreamJson"
+              ];
+
+              default = "claudeStreamJson";
+
+              description = ''
+                How agent-worker-host gives the prompt to a worker of this agent, and
+                reads the result. `claudeStreamJson`: the prompt is the input, and the
+                output is Claude Code's `--output-format stream-json`. `agyStreamJson`:
+                the prompt is one message of agy's `--input-format stream-json`, and the
+                output is agy's `--output-format stream-json`.
+              '';
+            };
+
+            workerFlags =
+              let
+                flagOption =
+                  what:
+                  lib.mkOption {
+                    type = types.nullOr (types.strMatching "--?[A-Za-z0-9-]+");
+                    default = null;
+                    description = "The agent's flag for ${what}. Null: the agent has none, thus a worker of it cannot set it.";
+                  };
+              in
+              {
+                model = flagOption "the model (`--model`)";
+                effort = flagOption "the effort (`--effort`)";
+                maxTurns = flagOption "the limit of turns (`--max-turns`)";
+                permissionMode = flagOption "the permission mode (`--permission-mode`)";
+                allowedTools = flagOption "the tools that it uses without a question (`--allowedTools`), with the patterns joined by commas";
+              };
 
             unsandboxedConfigEnv = lib.mkOption {
               default = null;

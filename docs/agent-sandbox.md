@@ -1445,6 +1445,86 @@ each kind of tool action. agy saves each answer as a conversation, thus
 project's instructions. Without a terminal, the sandbox does not ask about the changes
 since the last start. It starts the agent, and the next start on a terminal asks.
 
+## Workers
+
+A worker is a second agent that does a task for the agent of your session (the
+boss). For example, a boss in `agy-mode --nix` gives a task to Claude Code in an
+outside sandbox, examines the changes, runs the builds and the tests in its own
+sandbox, and gives the worker the corrections. Name the workers in
+`programs.agent-sandbox.workers` (`nix/module/workers.nix`). Each names an agent, a
+profile and a mode, as an entry of [Summaries](#summaries) does, and the settings of
+its runs:
+
+```nix
+programs.agent-sandbox.workers.claude-work = {
+  agent = "claude";
+  profile = "work";
+
+  # The worker cannot ask you: it denies what it must ask for.
+  permissionMode = "acceptEdits";
+  allowedTools = [ "mcp__metals__*" ];
+  maxTurns = 40;
+  timeoutSeconds = 1200;
+  promptPreamble = "You cannot run nix. The boss runs the builds and the tests.";
+};
+```
+
+Start the boss with `--worker <name>`:
+
+```sh
+agy-mode --nix --worker claude-work
+```
+
+Then the boss has `agent-worker` (`scala/mains/AgentWorker.scala`):
+
+```sh
+echo "Add a test for the parser." | agent-worker run
+echo "The test fails: <output>. Correct it." | agent-worker run --session <id>
+```
+
+`agent-worker run` gives the prompt (on the input, or `--prompt-file <file>` in the
+project) to the worker, waits for its end, and shows its answer, its session and the
+log of the run. `--session <id>` continues the worker's session, `--model`, `--effort`
+and `--max-turns` change one run. A command of the boss can have a time limit, thus a
+long run can also go in steps: `agent-worker start`, then `agent-worker wait --seconds
+<n>` until it ends. `agent-worker status` shows the state of a run, and `agent-worker
+cancel` stops it. `--json` shows the answer as JSON.
+
+Each request of `agent-worker` goes to `agent-worker-host`
+(`scala/mains/AgentWorkerHost.scala`) on the socket `worker.sock` of the session, as
+the other requests to the outside of the sandbox do. `agent-worker-host` runs outside
+the sandbox:
+
+- It starts only the worker of `--worker`, with the command of its entry: the main
+  command of the profile, or the command of its mode. A mode of a worker has no
+  `--worker`: a worker cannot start a worker.
+- The worker starts in the project of the boss, not in a directory that the boss
+  gives. It gets the arguments of `agents.<name>.workerArgs` and the settings of its
+  entry. The boss gives only the prompt and the options of `agent-worker`.
+  `--max-turns` cannot be more than `maxTurns`.
+- A session runs one worker at a time, and at most `maxRunsPerSession` runs. A run
+  stops after `timeoutSeconds`, and when the session of the boss ends.
+- The worker gets none of the environment variables of agent-sandbox.
+- Each run keeps its request, its input, the events of the worker, its errors and its
+  result in the directory `workers` of the sandbox's state (`stateDir` in
+  `nix/module/default.nix`). The boss cannot read them.
+
+`agents.<name>.workerProtocol` says how the worker gets the prompt and how its answer
+is read: Claude Code gets the prompt on its input and writes `--output-format
+stream-json`. agy gets it in a message of its `stream-json` input.
+`agents.<name>.workerFlags` names the flags of the agent for `model`, `effort`,
+`maxTurns`, `permissionMode` and `allowedTools`. A worker of an agent without such a
+flag cannot have the setting.
+
+The danger of `--worker` is high: the boss runs the worker without a question for each
+run, and the worker has its own access, outside the boss's sandbox. A prompt
+injection in the boss can thus make the worker do all that the worker can do. Give a
+worker only an agent, a profile or a mode whose access you accept for any prompt.
+`--worker` does not go with the home mode, `--read-only` or `--offline`: the worker
+changes the project, and it sends data to more than the agent's API. Not
+`permissionMode = "bypassPermissions"`: then a prompt of the boss could run any
+command.
+
 ## Changing what the sandbox shows
 
 Change the settings `programs.agent-sandbox.*`:

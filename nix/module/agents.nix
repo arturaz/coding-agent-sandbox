@@ -60,6 +60,23 @@ in
         "--no-session-persistence"
       ];
 
+      # A worker does one prompt with its tools, and writes its events as JSON lines.
+      # The prompt comes on the input: `--allowedTools` takes all the words after it.
+      workerArgs = [
+        "-p"
+        "--output-format"
+        "stream-json"
+        "--verbose"
+      ];
+
+      workerFlags = {
+        model = "--model";
+        effort = "--effort";
+        maxTurns = "--max-turns";
+        permissionMode = "--permission-mode";
+        allowedTools = "--allowedTools";
+      };
+
       unsandboxedConfigEnv = {
         var = "CLAUDE_CONFIG_DIR";
         dirPrefix = ".claude";
@@ -429,6 +446,23 @@ in
         "-p"
         ""
       ];
+
+      # As a worker, the prompt comes in a stream-json message too, and agy writes its
+      # events as JSON lines. Its permissions are its own settings: in print mode, agy
+      # denies an action that it must ask for.
+      workerProtocol = "agyStreamJson";
+
+      workerArgs = [
+        "--input-format"
+        "stream-json"
+        "--output-format"
+        "stream-json"
+        "--disable-slash-commands"
+        "-p"
+        ""
+      ];
+
+      workerFlags.model = "--model";
 
       whyNoUnsandboxed = "its installer always installs into ~/.local, not into a directory of its own (programs.agent-sandbox.unsandboxedPrefix). An agy in ~/.local/bin can come before the sandbox's agy in PATH: then agy alone starts without the sandbox.";
 

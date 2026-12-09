@@ -555,6 +555,68 @@ let
       };
     };
 
+    "a worker that is not an agent or a profile" = withAllAgents {
+      programs.agent-sandbox.workers.helper.agent = "not-an-agent";
+    };
+
+    "a worker without workerArgs" = withAllAgents {
+      programs.agent-sandbox.workers.helper.agent = "codex";
+    };
+
+    "a worker with a name that is not lowercase" = withAllAgents {
+      programs.agent-sandbox.workers.Helper.agent = "claude";
+    };
+
+    "a worker with a mode that does not exist" = withAllAgents {
+      programs.agent-sandbox.workers.helper = {
+        agent = "claude";
+        mode = "not-a-mode";
+      };
+    };
+
+    "a worker in the home mode" = withAllAgents {
+      programs.agent-sandbox.workers.helper = {
+        agent = "claude";
+        mode = "home";
+      };
+    };
+
+    "a worker with a mode on an externally sandboxed profile" = withAllAgents {
+      programs.agent-sandbox = {
+        profiles.claude = {
+          personal.default = true;
+          work.externallySandboxed = true;
+        };
+
+        workers.helper = {
+          agent = "claude";
+          profile = "work";
+          mode = "sandbox+nix";
+        };
+      };
+    };
+
+    "a worker with a setting that its agent has no flag for" = withAllAgents {
+      programs.agent-sandbox.workers.helper = {
+        agent = "agy";
+        effort = "high";
+      };
+    };
+
+    "a worker that bypasses the permissions" = withAllAgents {
+      programs.agent-sandbox.workers.helper = {
+        agent = "claude";
+        permissionMode = "bypassPermissions";
+      };
+    };
+
+    "a worker with a comma in a tool" = withAllAgents {
+      programs.agent-sandbox.workers.helper = {
+        agent = "claude";
+        allowedTools = [ "Read,Write" ];
+      };
+    };
+
     "a git repository that is not <host>/<path>" = withAllAgents {
       programs.agent-sandbox.gitReadOnlyRepos."example.com/owner/../repo.git" = { };
     };
@@ -685,6 +747,23 @@ in
           mode = "sandbox+open";
         }
       ];
+
+      # A worker without the sandbox, and a worker in a mode of the sandbox.
+      programs.agent-sandbox.workers = {
+        claude-work = {
+          agent = "claude";
+          profile = "work";
+          permissionMode = "acceptEdits";
+          allowedTools = [ "mcp__metals__*" ];
+          maxTurns = 40;
+        };
+
+        claude-nix = {
+          agent = "claude";
+          mode = "sandbox+nix";
+          effort = "high";
+        };
+      };
     };
   };
 
