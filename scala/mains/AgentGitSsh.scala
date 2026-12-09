@@ -74,16 +74,6 @@ object RepoRule:
 final case class HostConfig(repos: Map[RepoKey, RepoRule], ssh: os.Path, log: os.Path)
     derives upickle.default.Reader
 
-/** The settings nix/module/git-ssh.nix writes for `agent-git-ssh`.
-  *
-  * @param socket
-  *   The socket's name in `$AGENT_SANDBOX_SOCKETS`.
-  * @param answerWait
-  *   How long socat waits for the rest of the data from the server after git closed its
-  *   input.
-  */
-final case class ClientConfig(socket: os.RelPath, socat: os.Path, answerWait: Seconds) derives upickle.default.Reader
-
 /** What `agent-git-ssh` sends to `agent-git-ssh-host`: one JSON line.
   *
   * @param args
@@ -261,14 +251,6 @@ object Fetch:
       }
     }
 
-/** The first line of the answer of `agent-git-ssh-host`. */
-object Answer:
-  val ok: String = "OK"
-  val errPrefix: String = "ERR "
-
-  /** At most this long: a refusal has a short reason. */
-  val limit: Bytes = Bytes(4096)
-
 /** `agent-git-ssh-host`, outside the sandbox: socat runs it for each connection. */
 object Host:
   val name: CommandName = CommandName("agent-git-ssh-host")
@@ -279,16 +261,13 @@ object Host:
   /** At most this long: git's arguments for ssh are short. */
   private val requestLimit = Bytes(65536)
 
-  private def answer(line: String): IO[Unit] =
-    UnixSocket.writeAll(FileDescriptor.stdout, show"$line\n").void
-
   // A log that cannot be written does not keep git from its answer.
   private def log(config: HostConfig, line: String): IO[Unit] =
     Files.append(config.log, show"agent-git-ssh-host: $line\n").attempt.void
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val config = Service.parseUserConfig[HostConfig](command, cliArgs).await
-    val line = UnixSocket.readLine(FileDescriptor.stdin, requestLimit).liftToScript.await
+    val line = StreamHandoff.request(requestLimit).liftToScript.await
     val fetch = line
       .toRight(msg"the request is not one line, or it is too long.")
       .flatMap(l =>
@@ -299,11 +278,11 @@ object Host:
       .flatMap(Fetch.of(config.repos, _))
     fetch match
       case Left(reason) =>
-        (log(config, show"refused: $reason") >> answer(show"${Answer.errPrefix}$reason")).liftToScript.await
+        (log(config, show"refused: $reason") >> StreamHandoff.refuse(reason)).liftToScript.await
         exit[ExitCode](ExitCode.Error).await
 
       case Right(f) =>
-        (log(config, show"fetches ${f.repo}.") >> answer(Answer.ok)).liftToScript.await
+        (log(config, show"fetches ${f.repo}.") >> StreamHandoff.accept).liftToScript.await
         Proc.exec(f.sshCommand(config), env = f.env).await
   }
 
@@ -316,46 +295,15 @@ object Main:
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, args) = Service.parse(command, cliArgs).await
-    val config = Service.readConfig[ClientConfig](file).await
-    val dir = UnixSocket.sandboxSockets
-      .liftToScript
-      .await
-      .toRight(msg"${SandboxEnvVar.Sockets} is not set: agent-git-ssh runs only in agent-sandbox.")
-      .orFail
-      .await
-    val socket = UnixSocketPath.parse(dir / config.socket).orFail.await
-    val fd = UnixSocket
-      .connect(socket)
-      .liftToScript
-      .await
-      .toRight(msg"could not connect to $socket. Only a session with the flag --nix fetches git repositories over ssh.")
-      .orFail
-      .await
+    val config = Service.readConfig[HandoffClient](file).await
     val gitProtocol = IO(sys.env.get("GIT_PROTOCOL").filter(_.nonEmpty).map(GitProtocol(_))).liftToScript.await
     val request = upickle.default.write(Request(args.unwrap.toVector.map(CliWord(_)), gitProtocol))
-    val sent = UnixSocket.writeAll(fd, show"$request\n").liftToScript.await
-    failUnless(sent)(msg"could not send the request to $socket.").await
-    UnixSocket.readLine(fd, Answer.limit).liftToScript.await.map(_.unwrap) match
-      // `-t`: after git closes its input, the server can still send data.
-      // `shut-close`: git connects through pipes, so `shutdown` fails on stdout. Closing
-      // stdout when the socket ends lets git see EOF and exit instead of waiting `-t`.
-      case Some(Answer.ok) =>
-        Proc.exec(
-          CommandWords(
-            Vector(
-              config.socat.toString,
-              "-lf",
-              "/dev/null",
-              "-t",
-              config.answerWait.show,
-              "STDIO,shut-close",
-              show"FD:${fd.unwrap}"
-            )
-          )
-        ).await
-
-      case Some(line) if line.startsWith(Answer.errPrefix) =>
-        fail[ExitCode](Message(line.stripPrefix(Answer.errPrefix))).await
-
-      case _ => fail[ExitCode](msg"agent-git-ssh-host did not answer.").await
+    StreamHandoff
+      .connect(
+        name,
+        config,
+        request,
+        msg"could not connect to the socket of git over ssh. Only a session with the flag --nix fetches git repositories over ssh."
+      )
+      .await
   }

@@ -185,37 +185,22 @@ object SshRule:
     wire => fromWire(wire).fold(why => throw IllegalArgumentException(why.unwrap), identity)
   )
 
+  private val what: Noun = Noun("an ssh rule")
+
   /** One line of a file of rules. None for an empty line or a `#` line. */
-  def parseLine(line: String): Option[Either[Message, SshRule]] =
-    val trimmed = line.trim
-    if trimmed.isEmpty || trimmed.startsWith("#") then None
-    else
-      Some(
-        scala.util
-          .Try(upickle.default.read[WireRule](trimmed))
-          .toEither
-          .leftMap(e => msg"Not an ssh rule ($trimmed): ${String.valueOf(e.getMessage)}.")
-          .flatMap(fromWire)
-      )
+  def parseLine(line: String): Option[Either[Message, SshRule]] = RuleLines.parseLine[SshRule](line, what)
 
   /** The lines of a file of rules. */
-  def parseAll(text: String): Vector[Either[Message, SshRule]] = text.linesIterator.toVector.flatMap(parseLine)
+  def parseAll(text: String): Vector[Either[Message, SshRule]] = RuleLines.parseAll[SshRule](text, what)
 
-  /** The rules in `file`, without the lines that are not rules. Nothing when there is
-    * no file.
-    */
-  def readFile(file: os.Path): IO[Vector[SshRule]] =
-    Files.readIfExists(file).map(_.toVector.flatMap(parseAll).collect { case Right(rule) => rule })
-
-  /** Adds `rule` at the end of `file` (mode 0600). */
-  def save(file: os.Path, rule: SshRule): IO[Unit] = Files.appendPrivate(file, show"${rule.line}\n")
+  /** The rules in `file`, without the lines that are not rules. */
+  def readFile(file: os.Path): IO[Vector[SshRule]] = RuleLines.readFile[SshRule](file, what)
 
   /** What `rules` decide for `command` with `args` on `host`. A deny rule wins. None:
     * no rule covers it.
     */
   def decide(rules: Vector[SshRule], host: SshDestination, command: RemoteCommandName, args: Vector[CliWord]): Option[RuleAnswer] =
-    val answers = rules.filter(_.covers(host, command, args)).map(_.answer)
-    if answers.contains(RuleAnswer.Deny) then Some(RuleAnswer.Deny) else answers.headOption
+    RuleLines.decide(rules.filter(_.covers(host, command, args)).map(_.answer))
 
   /** The text that the editor of "Always allow" starts with: the host, the command
     * and its arguments, quoted when they need it.

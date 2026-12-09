@@ -344,7 +344,7 @@ object Main:
 
   /** Saves `rule` in `file`, and gives a note when that fails. */
   def keep(file: os.Path, rule: SshRule): IO[Vector[Message]] =
-    SshRule
+    RuleLines
       .save(file, rule)
       .as(Vector.empty[Message])
       .handleError(e => Vector(msg"$ssh: the answer is not saved in $file: ${String.valueOf(e.getMessage)}."))

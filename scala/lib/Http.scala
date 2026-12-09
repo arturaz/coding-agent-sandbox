@@ -55,34 +55,11 @@ extension (pattern: PathPattern)
     val ambiguous = Vector("%2f", "%5c", "%2e").exists(raw.toLowerCase.contains)
     val segments = raw.split('/').toList.filter(_.nonEmpty)
     val parts = pattern.unwrap.split('/').toList.filter(_.nonEmpty)
-    def segment(glob: String, text: String): Boolean =
-      glob.split("\\*", -1).map(java.util.regex.Pattern.quote).mkString("[^/]*").r.matches(text)
-    def go(globs: List[String], texts: List[String]): Boolean = (globs, texts) match
-      case (Nil, Nil) => true
-
-      case ("**" :: rest, _) => go(rest, texts) || texts.nonEmpty && go(globs, texts.tail)
-
-      case (glob :: rest, text :: more) => segment(glob, text) && go(rest, more)
-
-      case _ => false
-    raw.startsWith("/") && !ambiguous && !segments.exists(s => s == "." || s == "..") && go(parts, segments)
+    raw.startsWith("/") && !ambiguous && !segments.exists(s => s == "." || s == "..") && SegmentGlob.matches(parts, segments)
 
   /** Whether `pattern` matches every path that `other` matches. */
   def subsumes(other: PathPattern): Boolean =
-    val aParts = pattern.unwrap.split('/').toList.filter(_.nonEmpty)
-    val bParts = other.unwrap.split('/').toList.filter(_.nonEmpty)
-    // Replace `*` in `b` with NUL (which valid patterns never contain) so every `*` in
-    // `b` must be matched by a `*` wildcard in `a`.
-    def segSubsumes(a: String, b: String): Boolean =
-      a.split("\\*", -1).map(java.util.regex.Pattern.quote).mkString("[^/]*").r.matches(b.replace('*', '\u0000'))
-    def go(a: List[String], b: List[String]): Boolean = (a, b) match
-      case (Nil, Nil) => true
-
-      case ("**" :: rest, _) => go(rest, b) || (b.nonEmpty && go(a, b.tail))
-
-      case (_, "**" :: _) => false
-
-      case (ga :: ra, gb :: rb) => segSubsumes(ga, gb) && go(ra, rb)
-
-      case _ => false
-    go(aParts, bParts)
+    SegmentGlob.subsumes(
+      pattern.unwrap.split('/').toList.filter(_.nonEmpty),
+      other.unwrap.split('/').toList.filter(_.nonEmpty)
+    )
