@@ -28,6 +28,9 @@
 //> using dep com.lihaoyi::upickle::4.4.3
 // URLs (agent-open-url) and the addresses of servers (ip4s, which it brings).
 //> using dep org.http4s::http4s-core::0.23.39
+// The MCP bridge's HTTP client (scala/lib/McpBridge.scala), to a server on the
+// loopback: ember, without TLS.
+//> using dep org.http4s::http4s-ember-client::0.23.39
 // The packets of SFTP (the filter of `scp` in agent-host-command, scala/lib/Sftp.scala):
 // scodec's codecs, fs2-scodec's decoder of a stream of bytes, and fs2-io's streams of
 // a program's input and output. The fs2 version is the one that http4s-core brings.
