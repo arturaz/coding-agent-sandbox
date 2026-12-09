@@ -410,10 +410,24 @@ object Proc:
   def foldStderr[S](proc: os.proc, cwd: os.Path, stdout: os.ProcessOutput = os.Inherit)(init: S)(
       f: (S, OutputLine) => S
   ): IO[(ExitStatus, S)] =
+    foldStderrWith(proc, cwd, stdout)(init)((state, line) => Output.plain.errorln(line.unwrap).as(f(state, line)))
+
+  /** Runs `proc` until it ends and returns its exit status and the lines of its stderr.
+    * The lines do not go to the terminal: the caller shows them when it wants, for
+    * example after the process ended, so that the logs of processes that run at the
+    * same time do not mix. Its stdout goes where `stdout` says. Canceling kills it.
+    */
+  def stderrLines(proc: os.proc, cwd: os.Path, stdout: os.ProcessOutput = os.Inherit): IO[(ExitStatus, Vector[OutputLine])] =
+    foldStderrWith(proc, cwd, stdout)(Vector.empty[OutputLine])((lines, line) => IO.pure(lines :+ line))
+
+  /** As [[foldStderr]], with an effect `f` for each line, and without the terminal. */
+  private def foldStderrWith[S](proc: os.proc, cwd: os.Path, stdout: os.ProcessOutput)(init: S)(
+      f: (S, OutputLine) => IO[S]
+  ): IO[(ExitStatus, S)] =
     spawned(proc, cwd, os.Inherit, stdout, os.Pipe, Env.empty).use { p =>
       def loop(state: S): IO[S] =
         IO.blocking(Option(p.stderr.readLine())).flatMap {
-          case Some(line) => Output.plain.errorln(line) >> loop(f(state, OutputLine(line)))
+          case Some(line) => f(state, OutputLine(line)).flatMap(loop)
           case None       => IO.pure(state)
         }
       // When canceled (e.g. SIGTERM), it kills the process, which ends the read.
