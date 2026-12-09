@@ -9,6 +9,8 @@
 #     dependencies (or Scala / Scala Native versions), the build fails with a hash
 #     mismatch. Put the hash that it got into `depsHash`.
 #   - the binary: scala-cli without network (`--offline`), from a copy of that cache.
+#     With `tests`, the build then runs the unit tests (`scala-cli test`, the files
+#     `*.test.scala` in `dirs`), and fails when one fails.
 {
   lib,
   clangStdenv,
@@ -30,6 +32,8 @@
   description,
   # The C libraries that the program links (zlib for java.util.zip, ...).
   buildInputs ? [ ],
+  # Whether the build runs the unit tests. `deps` then also has their libraries.
+  tests ? false,
 }@args:
 let
   inherit (import ../nix/lib/checks.nix { inherit lib; }) check checkArgs;
@@ -57,15 +61,19 @@ let
   # --suppress-outdated-dependency-warning: without it, scala-cli looks up the newest
   # version of each dependency (its maven-metadata.xml). That file would go into `deps`
   # and change its hash with every release upstream.
-  scalaCli = ''
+  # `scalaCli <subcommand>` gives the command line without the subcommand's own
+  # arguments.
+  scalaCli = subcommand: ''
     export HOME=$TMPDIR/home
     export SCALA_CLI_HOME=$HOME/scala-cli
     export COURSIER_ARCHIVE_CACHE=$HOME/coursier-archives
     export COURSIER_CONFIG_DIR=$HOME/coursier-config
-    scala-cli --power package --server=false --java-home ${jdk} \
+    scala-cli --power ${subcommand} --server=false --java-home ${jdk} \
       --suppress-outdated-dependency-warning \
       --suppress-directives-in-multiple-files-warning \
-      ${lib.escapeShellArgs projectFiles} ${lib.escapeShellArgs dirs} -o ${lib.escapeShellArg name} -f'';
+      ${lib.escapeShellArgs projectFiles} ${lib.escapeShellArgs dirs}'';
+  package = "${scalaCli "package"} -o ${lib.escapeShellArg name} -f";
+  test = scalaCli "test";
 
   # Every project file's directives (dependencies, versions, platform), in the name of
   # `deps`. Nix uses a fixed-output derivation's output again while its name and hash
@@ -100,7 +108,8 @@ let
     buildPhase = ''
       runHook preBuild
       export COURSIER_CACHE=$out
-      ${scalaCli}
+      ${package}
+      ${lib.optionalString tests test}
       runHook postBuild
     '';
 
@@ -127,6 +136,7 @@ assert checkArgs "scala-native.nix" {
   depsHash = check.matching "an SRI hash" "sha256-.+";
   description = check.text;
   buildInputs = check.list;
+  tests = check.bool;
 } (args // { root = toString root; });
 clangStdenv.mkDerivation {
   pname = name;
@@ -145,8 +155,16 @@ clangStdenv.mkDerivation {
     export COURSIER_CACHE=$TMPDIR/coursier
     cp -r ${deps} $COURSIER_CACHE
     chmod -R u+w $COURSIER_CACHE
-    ${scalaCli} --offline
+    ${package} --offline
     runHook postBuild
+  '';
+
+  doCheck = tests;
+
+  checkPhase = ''
+    runHook preCheck
+    ${test} --offline
+    runHook postCheck
   '';
 
   installPhase = ''
