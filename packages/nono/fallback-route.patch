@@ -278,7 +278,7 @@ index c27e7a7..11a44df 100644
 +            phantom_format: None,
 +            endpoint_rules: vec![crate::config::EndpointRule {
 +                method: "GET".to_string(),
-+                path: "/**".to_string(),
++                path: "/**".into(),
 +            }],
 +            endpoint_policy: None,
 +            tls_ca: None,

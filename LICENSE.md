@@ -1,7 +1,7 @@
 Copyright 2026 Artūras Šlajus
 
 Everything in this repository is under the Blue Oak Model License 1.0.0 below, except
-`packages/nono/encoded-slash.patch`. That patch changes the source code of nono
+`packages/nono/fallback-route.patch`. That patch changes the source code of nono
 (https://github.com/nolabs-ai/nono), thus it is under nono's license, the Apache
 License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 

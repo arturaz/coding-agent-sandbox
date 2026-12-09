@@ -113,9 +113,9 @@ in
       type = types.package;
 
       description = ''
-        nono, the sandbox in the sandbox (packages/nono/package.nix: release 0.82, with
-        the patch for scoped npm packages). No default: older nixpkgs have an older
-        nono, which does not know the settings of the profile.
+        nono, the sandbox in the sandbox (`packages/nono/package.nix`, with its patch).
+        No default: older nixpkgs have an older nono, which does not know the settings
+        of the profile.
       '';
     };
 

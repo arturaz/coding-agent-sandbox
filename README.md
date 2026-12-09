@@ -266,5 +266,5 @@ The cache has the builds of the flake's own nixpkgs only. Thus do not set
 Copyright 2026 Artūras Šlajus.
 
 The [Blue Oak Model License 1.0.0](LICENSE.md), except
-`packages/nono/encoded-slash.patch`, a patch of nono's source code, which is under
+`packages/nono/fallback-route.patch`, a patch of nono's source code, which is under
 nono's license, the Apache License 2.0.

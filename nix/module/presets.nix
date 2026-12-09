@@ -46,9 +46,6 @@ let
       # an agent could publish a package (PUT). Also npm's audit, which sends the names
       # and versions of the project's packages: the current endpoint and the endpoint
       # of old npm releases.
-      # A scoped package's path has an encoded `/` (`/@scope%2fname`). nono lets it
-      # through only with a patch (packages/nono/package.nix). Without rules, an agent
-      # could publish. See docs/agent-sandbox.md, "Scoped npm packages".
       domains."registry.npmjs.org" =
         readOnly
         ++ allow [ "POST" ] "/-/npm/v1/security/advisories/bulk"

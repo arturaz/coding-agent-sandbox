@@ -189,8 +189,7 @@ paths) only for a domain where the agent cannot send data to other persons:
 - GitHub: read-only, and git's fetch. `git clone` and `git fetch` work, `git push`
   does not.
 - npm: read-only, and its audit. `npm install` and `npm audit` work, `npm publish`
-  does not. For packages with a scope, nono needs a patch (see
-  [Scoped npm packages](#scoped-npm-packages)).
+  does not.
 - An agent's API: POST only to the paths of the model's requests, not to the paths that
   keep data for the key's owner (files, batches). Codex does not reach
   `api.openai.com` (only the ChatGPT plan).
@@ -450,28 +449,6 @@ To allow an extra directory for one session from your shell, pass `--ro <dir>` o
 `claude-mode sandbox --ro ~/work/shared -- --resume`). To declare permanent rules,
 set `programs.agent-sandbox.approvals.dirs.rules`, or run `agent-approvals` outside
 the sandbox to print saved permanent directory rules as Nix.
-
-### Scoped npm packages
-
-npm requests a package with a scope (`@scope/name`) at a path with an encoded `/`:
-`/@anthropic-ai%2fclaude-code`. On a domain with request rules, nono's proxy refuses
-all paths with an encoded `/` or `.` (`path_is_ambiguous` in nono-proxy), because the
-server can read such a path differently than the rules. Then npm cannot install
-Claude Code, Codex, or packages such as `@types/node` in a project (nono's issue
-[#1956](https://github.com/nolabs-ai/nono/issues/1956)).
-
-Thus the sandbox uses nono with a patch (`packages/nono/`). The proxy refuses such a
-path only when a rule for the request's method decides by the path. When all rules
-for the method allow every path (`/**`), the path cannot change the result:
-
-- `GET` and `HEAD` on npm and GitHub: allowed, also with an encoded `/`.
-- `POST` to GitHub's `git-upload-pack` or to npm's audit: refused with an encoded
-  `/`, because these rules name a path.
-- `PUT` (`npm publish`): refused, as before. No rule allows it.
-
-Without the patch, the only other way is no request rules for `registry.npmjs.org`.
-Then an agent could publish a package with a token of its own, thus send the
-project's data to another person.
 
 ### Opening the login page
 

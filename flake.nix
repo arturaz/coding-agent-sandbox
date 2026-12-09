@@ -1,7 +1,7 @@
 {
   description = "Claude Code, Codex and the Antigravity CLI in a sandbox: bubblewrap and nono on Linux, nono with Seatbelt on macOS";
 
-  # The packages (nono 0.82 with its patch, the Scala Native program) come from this
+  # The packages (nono with its patch, the Scala Native program) come from this
   # nixpkgs. Do not let `nixpkgs` follow your own: the binary cache has the builds of
   # this one only.
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
