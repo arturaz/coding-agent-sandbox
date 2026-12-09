@@ -485,19 +485,25 @@ object Proc:
   ): Resource[IO, os.SubProcess] =
     spawned(proc, cwd, stdin, stdout, stderr, env)
 
-  /** Starts `command` detached in its own session (`setsid`), with stdin from
-    * `/dev/null` and stdout and stderr appended to `logFile`. Returns the child's PID
-    * (also its process group ID).
+  /** Starts `command` detached in its own session (`setsid`), with stdin from `input`
+    * and stdout and stderr appended to `logFile`. Returns the child's PID (also its
+    * process group ID).
     *
     * @param unset
     *   Environment variables to remove in the child before applying `env`.
+    * @param input
+    *   The file that the child reads as its stdin.
+    * @param errorLog
+    *   The file that gets the child's stderr. None: `logFile` gets it.
     */
   def spawnDetached(
       command: CommandWords,
       cwd: os.Path,
       logFile: os.Path,
       env: Env = Env.empty,
-      unset: Vector[EnvVar] = Vector.empty
+      unset: Vector[EnvVar] = Vector.empty,
+      input: os.Path = os.root / "dev" / "null",
+      errorLog: Option[os.Path] = None
   ): IO[Pid] =
     IO.blocking {
       os.makeDir.all(logFile / os.up, perms = "rwx------")
@@ -511,21 +517,28 @@ object Proc:
         val unsetNames = unset.map(v => toCString(v.unwrap))
         val envPairs = env.unwrap.toVector.map((k, v) => (toCString(k), toCString(v)))
         val cwdC = toCString(cwd.toString)
-        val devNullC = toCString("/dev/null")
+        val inputC = toCString(input.toString)
         val logC = toCString(logFile.toString)
+        val errorC = errorLog.map(f => toCString(f.toString))
         val pid = unistd.fork()
         if pid < 0 then throw java.io.IOException(show"fork failed with errno ${errno.errno}")
         else if pid == 0 then
           val _ = unistd.setsid()
-          val inFd = fcntl.open(devNullC, fcntl.O_RDONLY, 0.toUInt)
+          val inFd = fcntl.open(inputC, fcntl.O_RDONLY, 0.toUInt)
           if inFd >= 0 then
             val _ = unistd.dup2(inFd, 0)
             if inFd > 2 then { val _ = unistd.close(inFd) }
           val outFd = fcntl.open(logC, fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_APPEND, 0x180.toUInt)
           if outFd >= 0 then
             val _ = unistd.dup2(outFd, 1)
-            val _ = unistd.dup2(outFd, 2)
+            if errorC.isEmpty then { val _ = unistd.dup2(outFd, 2) }
             if outFd > 2 then { val _ = unistd.close(outFd) }
+          errorC.foreach { file =>
+            val errFd = fcntl.open(file, fcntl.O_WRONLY | fcntl.O_CREAT | fcntl.O_APPEND, 0x180.toUInt)
+            if errFd >= 0 then
+              val _ = unistd.dup2(errFd, 2)
+              if errFd > 2 then { val _ = unistd.close(errFd) }
+          }
           val unsetOk = unsetNames.forall(stdlib.unsetenv(_) == 0)
           val envOk = unsetOk && envPairs.forall((k, v) => stdlib.setenv(k, v, 1) == 0)
           if envOk && unistd.chdir(cwdC) == 0 then
@@ -563,6 +576,28 @@ object Proc:
       reapExited(pgid) >> IO.blocking {
         signal.kill(-pgid.unwrap, 0) == 0 || errno.errno != errno.ESRCH
       }
+
+  /** The exit status of `pid`, a child of this process, when it ended, without waiting:
+    * its exit code, or 128 and the number of the signal that ended it (as a shell
+    * says). It collects the status: a second call finds none. None: it still runs, or
+    * it is not a child of this process.
+    */
+  def endedChild(pid: Pid): IO[Option[ExitStatus]] = IO {
+    Zone.acquire { implicit z =>
+      val status = alloc[CInt]()
+      if posixWait.waitpid(pid.unwrap, status, posixWait.WNOHANG) != pid.unwrap then None
+      else if posixWait.WIFEXITED(!status) then Some(ExitStatus(posixWait.WEXITSTATUS(!status)))
+      else Some(ExitStatus(128 + posixWait.WTERMSIG(!status)))
+    }
+  }
+
+  /** Whether a process with the ID `pid` exists. The system can give the ID of a
+    * process that ended to a new process, thus use it only for a process that runs
+    * for long, while it can still run.
+    */
+  def isAlive(pid: Pid): IO[Boolean] =
+    if pid.unwrap <= 1 then IO.pure(false)
+    else IO.blocking(signal.kill(pid.unwrap, 0) == 0 || errno.errno != errno.ESRCH)
 
   /** Collects the exit status of `pid` when it is a child of this process that exited,
     * without waiting. For another process, it does nothing (waitpid() fails with
