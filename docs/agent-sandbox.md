@@ -770,7 +770,7 @@ of its mode with `+` and each added flag, for example `sandbox+open` (in
 `AGENT_SANDBOX_MODE`). The name of its sandbox has `_` in place of `+`
 (`claude-sandbox_open`, also in nono's audit and in the prompt of `agent-shell`). A
 flag that the mode has already changes nothing: `claude-mode home --offline` is the
-home mode. `--ro`, `--rw`, `--ssh-ro-linux` and `--ssh-ro-macos` are not flags of a
+home mode. `--ro`, `--rw`, `--ssh-linux` and `--ssh-macos` are not flags of a
 mode: they add a directory or a host to one session (see
 [Approve a directory](#approve-a-directory) and
 [Read-only ssh to any host](#read-only-ssh-to-any-host)). No flag of your settings can
@@ -889,13 +889,13 @@ To stop the access, remove the key's line on the host.
 ### Read-only ssh to any host
 
 For work on another machine (a server that fails, a full disk there), start a
-session with `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` (repeat the flag for
+session with `--ssh-linux <host>` or `--ssh-macos <host>` (repeat the flag for
 more hosts). It needs no change on the host: ssh runs outside the sandbox with your
 own ssh settings, keys and ssh agent. Give the flag before `--`, to `<agent>-mode` or
 `agent-shell`:
 
 ```
-claude-mode --ssh-ro-linux web.example.com --ssh-ro-macos build-mac -- --resume
+claude-mode --ssh-linux web.example.com --ssh-macos build-mac -- --resume
 ```
 
 In the session, the agent runs `ssh <host> <command> [<argument>...]`. The `ssh` in

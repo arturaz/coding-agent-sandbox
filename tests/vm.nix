@@ -1,7 +1,7 @@
 # A NixOS VM in which a user runs `agent-shell claude` (the package of standalone.nix,
 # no Home Manager), and vm.py checks what the sandbox shows and lets through. The
 # machine has an ssh server for a mode with ssh, for git over ssh (`gitReadOnlyRepos`),
-# and for read-only ssh (`--ssh-ro-linux`).
+# and for read-only ssh (`--ssh-linux`).
 {
   pkgs,
   mkAgentSandbox,
@@ -103,7 +103,7 @@ let
         };
       }
 
-      # Read-only ssh (`--ssh-ro-linux`) to the machine itself: a dialog that answers
+      # Read-only ssh (`--ssh-linux`) to the machine itself: a dialog that answers
       # without a person, by the command in its text. vm.py reads what it asked. And
       # rules in Nix: a deny rule wins over a read-only command.
       {
@@ -274,7 +274,7 @@ pkgs.testers.runNixOSTest {
     users.users.alice.isNormalUser = true;
 
     # A user on the ssh server whose shell is not a POSIX shell: it prints its own text
-    # for each command. `--ssh-ro-linux` refuses such a host.
+    # for each command. `--ssh-linux` refuses such a host.
     users.users.bob = {
       isNormalUser = true;
 
@@ -289,7 +289,7 @@ pkgs.testers.runNixOSTest {
       pkgs.jdk_headless
     ];
 
-    # For the mode `remote`, git over ssh and `--ssh-ro-linux`.
+    # For the mode `remote`, git over ssh and `--ssh-linux`.
     services.openssh.enable = true;
 
     virtualisation.memorySize = 2048;

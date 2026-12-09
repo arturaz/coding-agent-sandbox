@@ -18,7 +18,7 @@
 # on Linux or `pmset sleepnow` on macOS (`programs.agent-sandbox.withSuspend`). A mode with `ssh` hosts (modes.nix) gets
 # `ssh <host> <command>` (`programs.agent-sandbox.sshCommands`): this command changes
 # the host, thus such a mode has a higher danger. A session with the flags
-# `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` gets `ssh <host> <command>` with
+# `--ssh-linux <host>` or `--ssh-macos <host>` gets `ssh <host> <command>` with
 # only the commands of `linuxRules` or `darwinRules` without a question
 # (`programs.agent-sandbox.remoteSystemCommands`). See docs/agent-sandbox.md.
 {
@@ -1054,7 +1054,7 @@ in
 
     description = ''
       The commands that `ssh <host> <command>` runs without a question on a host of
-      the flags `--ssh-ro-linux` (`linux`) and `--ssh-ro-macos` (`darwin`), by name:
+      the flags `--ssh-linux` (`linux`) and `--ssh-macos` (`darwin`), by name:
       the rules of `systemCommands` without their programs. The host finds the
       program on its own PATH. Both are on each system: the machine of the agent and
       the host can have different systems.

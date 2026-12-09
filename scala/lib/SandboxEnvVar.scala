@@ -41,7 +41,7 @@ enum SandboxEnvVar(val envVar: EnvVar):
   case Mode extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_MODE"))
 
   /** Remote ssh host names inside the sandbox, for the ssh wrapper. */
-  case SshRoHosts extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SSH_RO_HOSTS"))
+  case SshHosts extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SSH_HOSTS"))
 
   /** Session ID file inside the sandbox, for the status line. */
   case SessionFile extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SESSION_FILE"))
@@ -58,7 +58,7 @@ enum SandboxEnvVar(val envVar: EnvVar):
   /** Whether a peer MCP daemon must unset this variable before it starts. */
   def clearForPeerDaemon: Boolean = this match
     case Flags | ResumePrefix | ExtraDirs | Project | OpenNetwork | SshRo | SshSessionRules | Sockets | Name | Mode |
-        SshRoHosts | SessionFile | McpPort | McpWorkspace =>
+        SshHosts | SessionFile | McpPort | McpWorkspace =>
       true
 
     // DaemonManager sets this explicitly in `env` for the spawned daemon.

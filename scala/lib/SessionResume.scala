@@ -65,8 +65,8 @@ final case class SessionFile(host: os.Path, inside: os.Path)
 object SessionResume:
 
   /** The outer command words for `<agent>-mode <mode>` with the flags of `variant`, any
-    * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-ro-linux`,
-    * `--ssh-ro-macos`).
+    * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-linux`,
+    * `--ssh-macos`).
     */
   def modePrefix(
       agent: CommandName,

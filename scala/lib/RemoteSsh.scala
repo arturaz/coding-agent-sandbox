@@ -1,5 +1,5 @@
-// Read-only commands on remote hosts over ssh (the flags `--ssh-ro-linux <host>` and
-// `--ssh-ro-macos <host>` of agent-mode and agent-shell): the hosts of a session, how
+// Read-only commands on remote hosts over ssh (the flags `--ssh-linux <host>` and
+// `--ssh-macos <host>` of agent-mode and agent-shell): the hosts of a session, how
 // they go from agent-mode to agent-sandbox and agent-host-command, the options that
 // keep ssh from opening a way back to this machine, the quoting of a command for the
 // host's shell, and the probe of a host that agent-sandbox runs before the start.
@@ -33,9 +33,9 @@ type KernelName = KernelName.Type
   *   What `uname -s` prints on the host.
   */
 enum RemotePlatform(val flag: FlagName, val kernel: KernelName):
-  case Linux extends RemotePlatform(FlagName("ssh-ro-linux"), KernelName("Linux"))
+  case Linux extends RemotePlatform(FlagName("ssh-linux"), KernelName("Linux"))
 
-  case Macos extends RemotePlatform(FlagName("ssh-ro-macos"), KernelName("Darwin"))
+  case Macos extends RemotePlatform(FlagName("ssh-macos"), KernelName("Darwin"))
 
 object RemotePlatform:
   given Show[RemotePlatform] = Show.show(_.flag.word.unwrap)
@@ -45,7 +45,7 @@ object RemotePlatform:
     name => values.find(_.toString == name).getOrElse(throw IllegalArgumentException(show"Unknown RemotePlatform: $name"))
   )
 
-/** A host of `--ssh-ro-linux` or `--ssh-ro-macos`. */
+/** A host of `--ssh-linux` or `--ssh-macos`. */
 final case class RemoteHost(host: SshDestination, platform: RemotePlatform) derives upickle.default.ReadWriter
 
 object RemoteSsh:
@@ -66,7 +66,7 @@ object RemoteSsh:
     "RequestTTY=no"
   ).flatMap(option => CliWord.of("-o", option))
 
-  /** The repeatable flags `--ssh-ro-linux <host>` and `--ssh-ro-macos <host>` of
+  /** The repeatable flags `--ssh-linux <host>` and `--ssh-macos <host>` of
     * agent-mode and agent-shell.
     */
   val opts: Opts[Vector[RemoteHost]] =
@@ -89,7 +89,7 @@ object RemoteSsh:
     val unique = hosts.distinct
     unique.groupBy(_.host).find((_, of) => of.size > 1) match
       case Some((host, _)) =>
-        Left(msg"The host $host is in --ssh-ro-linux and in --ssh-ro-macos. Give it with the flag of its system only.")
+        Left(msg"The host $host is in --ssh-linux and in --ssh-macos. Give it with the flag of its system only.")
 
       case None => Right(unique)
 

@@ -77,7 +77,7 @@ object Main:
           val names = c.views.map(_.name.unwrap).mkString(", ")
           show"""Start a shell in the sandbox view of an agent ($names), without consuming one-shot grants.
                 |
-                |Give `--ro <dir>` or `--rw <dir>` before `--` to add read-only or read-write access to an extra directory for this shell. Give `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` to run read-only commands on that host with `ssh <host> <command>`. Give bash arguments after `--`, for example `agent-shell ${c.views.headOption.map(_.name.unwrap).getOrElse("<agent>")} -- -c 'ls -la'`. See docs/agent-sandbox.md.""".stripMargin
+                |Give `--ro <dir>` or `--rw <dir>` before `--` to add read-only or read-write access to an extra directory for this shell. Give `--ssh-linux <host>` or `--ssh-macos <host>` to run read-only commands on that host with `ssh <host> <command>`. Give bash arguments after `--`, for example `agent-shell ${c.views.headOption.map(_.name.unwrap).getOrElse("<agent>")} -- -c 'ls -la'`. See docs/agent-sandbox.md.""".stripMargin
     Command(name.unwrap, helpText)(
       (agentArg, modeOpt, FlagHelp.opts(config.toVector.flatMap(_.flags)), DirPolicy.extraDirOpts, RemoteSsh.opts, shellArgs)
         .mapN(Args.apply)

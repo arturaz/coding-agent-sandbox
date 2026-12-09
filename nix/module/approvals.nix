@@ -5,8 +5,8 @@
 # (scala/mains/AgentApprove.scala), outside the sandbox. For directories,
 # `agent-request-dir` inside the sandbox asks agent-dir-approve
 # (scala/mains/AgentDirApprove.scala), and approved grants take effect on the next
-# session start. For a command on a remote host of `--ssh-ro-linux` or
-# `--ssh-ro-macos` that is not read-only (`approvals.ssh`), agent-host-command
+# session start. For a command on a remote host of `--ssh-linux` or
+# `--ssh-macos` that is not read-only (`approvals.ssh`), agent-host-command
 # (scala/mains/AgentHostCommand.scala) asks outside the sandbox. `agent-approvals`
 # (scala/mains/AgentApprovals.scala) prints the saved network, directory and ssh rules
 # as Nix. See docs/agent-sandbox.md.
@@ -284,7 +284,7 @@ let
     ) cfg.dirs.rules
   );
 
-  # The remote host of an ssh rule: a host of `--ssh-ro-linux` or `--ssh-ro-macos`
+  # The remote host of an ssh rule: a host of `--ssh-linux` or `--ssh-macos`
   # (`SshDestination` in agentsandbox.lib), or `*` for all of them.
   sshHostPattern = "[*]|[A-Za-z0-9][A-Za-z0-9._@:-]*";
 
@@ -609,8 +609,8 @@ in
         defaultText = lib.literalExpression "config.programs.agent-sandbox.approvals.enable";
 
         description = ''
-          Whether `ssh <host> <command>` on a host of `--ssh-ro-linux` or
-          `--ssh-ro-macos` asks you in a dialog when the command is not a read-only
+          Whether `ssh <host> <command>` on a host of `--ssh-linux` or
+          `--ssh-macos` asks you in a dialog when the command is not a read-only
           command of `remoteSystemCommands` and no rule covers it. Without it, such a
           command fails. You deny or allow only this command, deny or allow it for the
           rest of the session, or always deny or allow it (a rule of this agent and

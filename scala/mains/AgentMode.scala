@@ -422,7 +422,7 @@ final case class HelpRow(term: Help, text: Help)
 /** What agent-mode does. */
 enum Action:
   /** Start the agent in `mode` with the flags `flags`, with extra `--ro`/`--rw`
-    * directories, and the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`. The agent
+    * directories, and the hosts of `--ssh-linux` and `--ssh-macos`. The agent
     * gets the words after `--`.
     */
   case Start(mode: ModeName, flags: Vector[FlagName], extraDirs: ExtraDirInputs, remoteHosts: Vector[RemoteHost])
@@ -549,7 +549,7 @@ object Main:
       Vector(
         HelpRow(Help("--ro <dir>, --rw <dir>"), Help("Add read-only or read-write access to an extra directory for this session. Give them before `--`.")),
         HelpRow(
-          Help("--ssh-ro-linux <host>, --ssh-ro-macos <host>"),
+          Help("--ssh-linux <host>, --ssh-macos <host>"),
           Help("Let the agent run read-only commands on this host over ssh (`ssh <host> systemctl status <unit>`), with your ssh settings. Other commands ask you first. Not with the home mode or --offline.")
         ),
         HelpRow(Help("--details [<mode>]"), Help("Show the exact paths, domains and commands of each mode, or of one mode with its flags."))
@@ -675,7 +675,7 @@ object Main:
             noFlagsUnsandboxed(flags).await
             failUnless(!extraDirs.nonEmpty)(msg"--ro and --rw cannot be used with unsandboxed mode.").await
             failUnless(remoteHosts.isEmpty)(
-              msg"--ssh-ro-linux and --ssh-ro-macos cannot be used with unsandboxed mode: it has all of ssh already."
+              msg"--ssh-linux and --ssh-macos cannot be used with unsandboxed mode: it has all of ssh already."
             ).await
             Chosen(p, None, ModeVariant(m, Vector.empty, Vector.empty))
 

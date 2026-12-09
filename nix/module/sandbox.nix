@@ -12,7 +12,7 @@
 #   (agent-host-command). With `system`, the commands that show the system: on Linux
 #   systemctl, journalctl, ps, ... (and `/var/log` read-only), and on macOS launchctl,
 #   log, ps, ... With `ssh`, `ssh <host> <command>`.
-# - the flags `--ssh-ro-linux <host>` and `--ssh-ro-macos <host>` of a session (not with
+# - the flags `--ssh-linux <host>` and `--ssh-macos <host>` of a session (not with
 #   network `api`): `ssh <host> <command>` with the read-only commands of
 #   host-commands.nix, and others after a dialog (`remoteCommands`).
 # - files `home`: it reads the user's home, but not `homeHidden` (sandbox-settings.nix).
@@ -367,9 +367,9 @@ let
   # hostCommandClient.
   hostCommandBin = commands: clientLinks hostCommandClient (lib.attrNames commands);
 
-  # The `ssh` of a session with `--ssh-ro-linux` or `--ssh-ro-macos` (`RemoteCommands`
+  # The `ssh` of a session with `--ssh-linux` or `--ssh-macos` (`RemoteCommands`
   # in agent-sandbox). It sends a command for a host of these flags
-  # (`AGENT_SANDBOX_SSH_RO_HOSTS`, from agent-sandbox) to the socket of
+  # (`AGENT_SANDBOX_SSH_HOSTS`, from agent-sandbox) to the socket of
   # `remoteCommands`. It sends a command for another host to the socket of the mode's
   # `ssh` hosts (modes.nix), when the session has it. Each agent-host-command checks
   # the host again: this command only chooses the socket.
@@ -382,7 +382,7 @@ let
       name = "ssh";
 
       text = ''
-        IFS=' ' read -r -a hosts <<<"''${AGENT_SANDBOX_SSH_RO_HOSTS:-}"
+        IFS=' ' read -r -a hosts <<<"''${AGENT_SANDBOX_SSH_HOSTS:-}"
         for host in "''${hosts[@]}"; do
           if [ "''${1:-}" = "$host" ]; then
             exec ${remote}/bin/ssh "$@"
@@ -618,7 +618,7 @@ let
 
         f-remote =
           lib.optional (!apiNetwork)
-            "ssh <host> on the hosts of --ssh-ro-linux and --ssh-ro-macos: the read-only commands without a question${lib.optionalString cfg.approvals.ssh.enable ", the others after you allow them in a dialog"} (programs.agent-sandbox.approvals.ssh)";
+            "ssh <host> on the hosts of --ssh-linux and --ssh-macos: the read-only commands without a question${lib.optionalString cfg.approvals.ssh.enable ", the others after you allow them in a dialog"} (programs.agent-sandbox.approvals.ssh)";
 
         e-shared-mcp =
           lib.optional (!apiNetwork && cfg.sharedMcp != { })
@@ -963,7 +963,7 @@ let
             answerWait = hostCommandWait;
           };
 
-      # `ssh <host> <command>` on the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`,
+      # `ssh <host> <command>` on the hosts of `--ssh-linux` and `--ssh-macos`,
       # which agent-sandbox gets when it starts (`RemoteCommands`). Not with
       # `apiNetwork` (also the home mode): the agent sends data only to its API, and a
       # command on a host can send data anywhere. Not in the install sandbox or an MCP

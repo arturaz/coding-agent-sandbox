@@ -93,8 +93,8 @@ let
     "mode"
     "ro"
     "rw"
-    "ssh-ro-linux"
-    "ssh-ro-macos"
+    "ssh-linux"
+    "ssh-macos"
   ];
 
   # The text of `--help`: one line that ends with a period.

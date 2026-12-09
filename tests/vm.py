@@ -629,7 +629,7 @@ with subtest("--system allows only the listed host-command verbs and options"):
     machine.succeed(shell(both, flags="--nix --system"))
     machine.succeed(shell(both, flags="--open --nix --system"))
 
-with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about the others"):
+with subtest("--ssh-linux runs read-only commands on a host, and asks about the others"):
     # Uses the key, known_hosts and XDG_RUNTIME_DIR of the subtest of ssh. The flag
     # uses alice's own ssh settings and keys: a host of her ~/.ssh/config.
     machine.succeed(as_alice(
@@ -641,7 +641,7 @@ with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about t
         "install -d -o bob -m 700 /home/bob/.ssh"
         " && install -o bob -m 600 /home/alice/.ssh/agent-remote.pub /home/bob/.ssh/authorized_keys"
     )
-    ro = "--ssh-ro-linux ro-self"
+    ro = "--ssh-linux ro-self"
     checks = [
         'check() { expected=$1; shift; out=$("$@" 2>&1); status=$?; '
         'if [ "$status" -ne "$expected" ]; then echo "expected $expected for $*, got $status: $out" >&2; exit 1; fi; '
@@ -728,17 +728,17 @@ with subtest("--ssh-ro-linux runs read-only commands on a host, and asks about t
     # ssh cannot reach, one host for two systems, and a mode that sends data only to
     # the agent's API.
     for flags, expected in [
-        ("--ssh-ro-linux ro-bob", "not a POSIX shell"),
-        ("--ssh-ro-macos ro-self", "has the kernel Linux"),
-        ("--ssh-ro-linux no-such-host.invalid", "ssh to no-such-host.invalid failed"),
-        ("--ssh-ro-linux ro-self --ssh-ro-macos ro-self", "in --ssh-ro-linux and in --ssh-ro-macos"),
-        ("--ssh-ro-linux=-oProxyCommand=x", "is not an ssh host"),
-        (f"--offline {ro}", "does not take --ssh-ro-linux"),
+        ("--ssh-linux ro-bob", "not a POSIX shell"),
+        ("--ssh-macos ro-self", "has the kernel Linux"),
+        ("--ssh-linux no-such-host.invalid", "ssh to no-such-host.invalid failed"),
+        ("--ssh-linux ro-self --ssh-macos ro-self", "in --ssh-linux and in --ssh-macos"),
+        ("--ssh-linux=-oProxyCommand=x", "is not an ssh host"),
+        (f"--offline {ro}", "does not take --ssh-linux"),
     ]:
         status, out = machine.execute(shell("echo started", flags=flags) + " 2>&1")
         assert status != 0 and expected in out and "started" not in out, f"{flags} did not stop the start: {status} {out}"
     status, out = machine.execute(shell("echo started", mode="home", cwd="~", flags=ro) + " 2>&1")
-    assert status != 0 and "does not take --ssh-ro-linux" in out, f"the home mode took --ssh-ro-linux: {status} {out}"
+    assert status != 0 and "does not take --ssh-linux" in out, f"the home mode took --ssh-linux: {status} {out}"
     # The mode's own ssh hosts still work in the same session.
     out = machine.succeed(shell("ssh self echo from-the-host && ssh ro-self uptime", mode="remote", flags=ro))
     assert "from-the-host" in out and "load average" in out, f"the two kinds of ssh hosts: {out}"
@@ -820,12 +820,12 @@ p.wait(timeout=10)
     machine.succeed(as_alice("touch ~/project/.mcp-client1-stop"))
     machine.wait_until_succeeds(f"test ! -e {state_glob}/daemon.pid", timeout=4)
 
-    # An interactive session with mode flags (Proc.foreground) and --ssh-ro-linux must
+    # An interactive session with mode flags (Proc.foreground) and --ssh-linux must
     # not pass handoff variables to the peer MCP daemon.
     interactive_mcp = machine.succeed(
         as_alice(
             "cd ~/project && script -qec "
-            + shlex.quote("fake-mode --nix --ssh-ro-linux ro-self -- 'python3 .mcp_client.py'")
+            + shlex.quote("fake-mode --nix --ssh-linux ro-self -- 'python3 .mcp_client.py'")
             + " /dev/null 2>&1"
         )
     )

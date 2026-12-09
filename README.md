@@ -80,7 +80,7 @@ mount the approved directory, or pass `--ro <dir>` / `--rw <dir>` to
 `<agent>-mode`. `agent-approvals` also prints saved permanent directory rules as Nix
 (`programs.agent-sandbox.approvals.dirs.rules`).
 
-With `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>` (to `<agent>-mode` or
+With `--ssh-linux <host>` or `--ssh-macos <host>` (to `<agent>-mode` or
 `agent-shell`), the agent runs `ssh <host> <command>` on that host, with your own ssh
 settings and keys, and with no change on the host. The read-only commands of the host's
 system (`systemctl status`, `df`, `ps`, ...) run without a question. A dialog asks you

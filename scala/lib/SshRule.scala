@@ -1,4 +1,4 @@
-// The rules of commands on the remote hosts of `--ssh-ro-linux` and `--ssh-ro-macos`
+// The rules of commands on the remote hosts of `--ssh-linux` and `--ssh-macos`
 // (`approvals.ssh` in nix/module/approvals.nix): from the Nix settings, from the
 // answers "Always" of the dialog (one JSON line each in the saved file), and from the
 // answers "for this session" (the same lines in the file of the session).
@@ -108,7 +108,7 @@ object SshPattern:
 
 /** The hosts that a rule covers. */
 enum SshHosts:
-  /** All hosts of `--ssh-ro-linux` and `--ssh-ro-macos`: `*`. */
+  /** All hosts of `--ssh-linux` and `--ssh-macos`: `*`. */
   case All
 
   case Only(host: SshDestination)

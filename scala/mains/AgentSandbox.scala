@@ -30,7 +30,7 @@
 //   `Backend.Bubblewrap.seccomp`).
 // - with `hostCommands`, a way to run the commands of a list outside the sandbox (the
 //   flag `--system`: systemctl, journalctl, ps, ...). See `HostCommands`.
-// - with `--ssh-ro-linux <host>` or `--ssh-ro-macos <host>`, `ssh <host> <command>`
+// - with `--ssh-linux <host>` or `--ssh-macos <host>`, `ssh <host> <command>`
 //   with the read-only commands of the host's system. See `RemoteCommands`.
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
@@ -199,8 +199,8 @@ final case class Opener(receiver: os.Path, bin: os.Path, socket: os.RelPath) der
 final case class HostCommands(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
     derives upickle.default.Reader
 
-/** Runs `ssh <host> <command>` for the agent on the hosts of `--ssh-ro-linux` and
-  * `--ssh-ro-macos` (`RemoteSsh.hostsEnvVar`, from agent-mode or agent-shell): the
+/** Runs `ssh <host> <command>` for the agent on the hosts of `--ssh-linux` and
+  * `--ssh-macos` (`RemoteSsh.hostsEnvVar`, from agent-mode or agent-shell): the
   * read-only commands of the host's system, and others after a dialog
   * (agent-host-command with `remote`). Without such hosts, the sandbox does not use it.
   * Before the start, agent-sandbox checks each host with `RemoteSsh.probe`. It works as
@@ -650,7 +650,7 @@ final case class Config(
     opener: Opener,
     /** None: the agent runs no command outside the sandbox. */
     hostCommands: Option[HostCommands],
-    /** None: the mode takes no `--ssh-ro-linux` and `--ssh-ro-macos` (the home mode, a
+    /** None: the mode takes no `--ssh-linux` and `--ssh-macos` (the home mode, a
       * mode with only the agent's API).
       */
     remoteCommands: Option[RemoteCommands],
@@ -1609,11 +1609,11 @@ object Main:
       async[ScriptT] {
         val remote = config.remoteCommands
           .toRight(
-            msg"${config.name} does not take --ssh-ro-linux or --ssh-ro-macos: it reads your home or sends data only to the agent's API, and a command on a host can send data anywhere."
+            msg"${config.name} does not take --ssh-linux or --ssh-macos: it reads your home or sends data only to the agent's API, and a command on a host can send data anywhere."
           )
           .orFail
           .await
-        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus --ssh-ro-linux and --ssh-ro-macos cannot work.").await
+        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus --ssh-linux and --ssh-macos cannot work.").await
         progress(msg"Checks the shell and the system of ${hosts.map(h => show"${h.host} (${h.platform})").mkString(", ")} over ssh.").await
         hosts.traverse_(h => RemoteSsh.runProbe(remote.ssh, h, remote.probeTimeout).liftToScript.flatMap(_.orFail)).await
         Some(remote)
@@ -1778,7 +1778,7 @@ object Main:
         sessionRules.map(file => SandboxEnvVar.SshSessionRules.name -> file.toString)
     )
     val remoteAgentEnv = Env(
-      remote.map(_ => SandboxEnvVar.SshRoHosts.name -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
+      remote.map(_ => SandboxEnvVar.SshHosts.name -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
     )
     // agent-approve's socket, in a directory of its own: the agent gets `socketDir`.
     // Without it, a request to a domain that is not listed fails without a question.

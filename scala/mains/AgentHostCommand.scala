@@ -12,7 +12,7 @@
 // most `outputLimit` bytes.
 //
 // With `remote`, it runs `ssh <host> <command> [<argument>...]` on a host of
-// `--ssh-ro-linux` or `--ssh-ro-macos` (`RemoteSsh.hostsEnvVar`, from agent-sandbox).
+// `--ssh-linux` or `--ssh-macos` (`RemoteSsh.hostsEnvVar`, from agent-sandbox).
 // A deny rule (`SshRule`: the Nix settings, the saved answers, the answers of the
 // session) refuses it. A read-only command of the host's system (`RemoteRules`) runs
 // without a question, and so does a command that an allow rule covers. Else
@@ -78,7 +78,7 @@ final case class SshApproval(
     dialog: Option[SshDialog]
 ) derives upickle.default.Reader
 
-/** `ssh <host> <command>` on the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`.
+/** `ssh <host> <command>` on the hosts of `--ssh-linux` and `--ssh-macos`.
   *
   * @param ssh
   *   ssh's program. It uses the user's ssh settings and ssh agent, with
@@ -98,7 +98,7 @@ final case class Remote(ssh: os.Path, rules: RemoteRules, approval: SshApproval)
   *   a POSIX shell (dash). Its `ulimit -f` limits the size of the output, on Linux and
   *   on macOS.
   * @param remote
-  *   None: no `ssh` to the hosts of `--ssh-ro-linux` and `--ssh-ro-macos`. Some: this
+  *   None: no `ssh` to the hosts of `--ssh-linux` and `--ssh-macos`. Some: this
   *   agent-host-command runs only that (`commands` is empty).
   */
 final case class Config(
@@ -274,7 +274,7 @@ object Main:
         for
           remote <- hosts
             .find(_.host.unwrap == host.unwrap)
-            .toRight(msg"$ssh: $host is not a host of --ssh-ro-linux or --ssh-ro-macos of this session (the hosts: $known).")
+            .toRight(msg"$ssh: $host is not a host of --ssh-linux or --ssh-macos of this session (the hosts: $known).")
           name <- RemoteCommandName
             .parse(command.unwrap)
             .leftMap(_ =>
