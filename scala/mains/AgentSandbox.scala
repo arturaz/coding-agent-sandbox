@@ -30,8 +30,9 @@
 //   `Backend.Bubblewrap.seccomp`).
 // - with `hostCommands`, a way to run the commands of a list outside the sandbox (the
 //   flag `--system`: systemctl, journalctl, ps, ...). See `HostCommands`.
-// - with `--ssh-linux <host>` or `--ssh-macos <host>`, `ssh <host> <command>`
-//   with the read-only commands of the host's system. See `RemoteCommands`.
+// - with `--ssh-linux <host>` or `--ssh-macos <host>`, `ssh <host> <command>` with the
+//   read-only commands of the host's system. With these flags or `--scp <host>`, copies
+//   with scp after a dialog. See `RemoteCommands` and `ScpCopies`.
 // - with `clipboard`, the images of the user's clipboard. See `Clipboard`.
 // Before the start, it installs the agent or asks whether to update it (`Install`), and
 // shows what changed since the last start in the files of `watch` (`Watch`).
@@ -199,11 +200,30 @@ final case class Opener(receiver: os.Path, bin: os.Path, socket: os.RelPath) der
 final case class HostCommands(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
     derives upickle.default.Reader
 
+/** The copies with scp to and from the hosts of `--scp`, `--ssh-linux` and
+  * `--ssh-macos`, after a dialog (agent-host-command with `scp`). socat listens on
+  * `socket` and runs `receiver` for each copy, with the connection as its input and
+  * output: the request, then SFTP's packets. `bin`, first in the agent's `PATH`, has
+  * `scp` (agent-scp).
+  *
+  * @param receiver
+  *   agent-host-command, with the rules of scp.
+  * @param bin
+  *   A directory with `scp`.
+  * @param socket
+  *   The socket's name in the socket directory.
+  * @param answerWait
+  *   How long socat waits for the rest of the data after one side ended.
+  */
+final case class ScpCopies(receiver: os.Path, bin: os.Path, socket: os.RelPath, answerWait: Seconds)
+    derives upickle.default.Reader
+
 /** Runs `ssh <host> <command>` for the agent on the hosts of `--ssh-linux` and
-  * `--ssh-macos` (`RemoteSsh.hostsEnvVar`, from agent-mode or agent-shell): the
+  * `--ssh-macos` (`RemoteSsh.fromEnv`, from agent-mode or agent-shell): the
   * read-only commands of the host's system, and others after a dialog
-  * (agent-host-command with `remote`). Without such hosts, the sandbox does not use it.
-  * Before the start, agent-sandbox checks each host with `RemoteSsh.probe`. It works as
+  * (agent-host-command with `remote`), and copies with scp (`scp`). Without such
+  * hosts, the sandbox does not use it. Before the start, agent-sandbox checks each
+  * host with `RemoteSsh.probe` and `RemoteSsh.runSftpProbe`. It works as
   * `HostCommands` does, with a socket of its own. `bin`, first in the agent's `PATH`,
   * has `ssh`, which sends a command for one of the hosts to the socket.
   *
@@ -226,8 +246,17 @@ final case class RemoteCommands(
     socket: os.RelPath,
     answerWait: Seconds,
     ssh: os.Path,
-    probeTimeout: Seconds
+    probeTimeout: Seconds,
+    scp: ScpCopies
 ) derives upickle.default.Reader
+
+/** The remote hosts of a session after the probes.
+  *
+  * @param scpHosts
+  *   The hosts of `--scp`, and the hosts of `--ssh-linux` and `--ssh-macos` that have
+  *   SFTP.
+  */
+final case class RemoteStart(commands: RemoteCommands, scpHosts: Vector[SshDestination])
 
 /** Gives the agent the images of the user's clipboard
   * (`programs.agent-sandbox.clipboardImages`), for example a screenshot to paste into
@@ -650,8 +679,8 @@ final case class Config(
     opener: Opener,
     /** None: the agent runs no command outside the sandbox. */
     hostCommands: Option[HostCommands],
-    /** None: the mode takes no `--ssh-linux` and `--ssh-macos` (the home mode, a
-      * mode with only the agent's API).
+    /** None: the mode takes no `--ssh-linux`, `--ssh-macos` and `--scp` (the home mode,
+      * a mode with only the agent's API).
       */
     remoteCommands: Option[RemoteCommands],
     /** None: the agent does not get the images of the clipboard. */
@@ -1186,8 +1215,8 @@ object Main:
       )
     // The sockets of the session, each at its name in `socketDir`.
     val sockets = (Vector(config.opener.socket) ++ config.hostCommands.map(_.socket) ++ config.remoteCommands.map(_.socket) ++
-      config.clipboard.map(_.socket) ++ config.sharedMcp.map(_.socket) ++ config.gitSsh.map(_.socket) ++
-      config.dirApproval.map(_.socket)).flatMap(name =>
+      config.remoteCommands.map(_.scp.socket) ++ config.clipboard.map(_.socket) ++ config.sharedMcp.map(_.socket) ++
+      config.gitSsh.map(_.socket) ++ config.dirApproval.map(_.socket)).flatMap(name =>
       s.socketDir.toVector.flatMap(dir => CliWord.of("--bind-try", dir / name, b.socketDir / name))
     )
     // nono gets a home of its own, with its state from outside the sandbox.
@@ -1599,24 +1628,38 @@ object Main:
         else warn(msg"No terminal to ask: ${config.name} starts. The next start on a terminal asks again.").await
   }
 
-  /** The settings of `ssh <host> <command>` for `hosts` (`RemoteCommands`), after the
-    * probe of each host. None without hosts. Fails when the mode does not take hosts,
-    * when there is no socket directory, or when a probe fails.
+  /** The settings of `ssh <host> <command>` and of scp for `hosts`
+    * (`RemoteCommands`), after the probes of each host. None without hosts. Fails when
+    * the mode does not take hosts, when there is no socket directory, or when a probe
+    * fails. A host of `--ssh-linux` or `--ssh-macos` without SFTP only gets no scp.
     */
-  def startRemote(config: Config, hosts: Vector[RemoteHost], socketDir: Option[os.Path]): ScriptT[Option[RemoteCommands]] =
-    if hosts.isEmpty then none[RemoteCommands].pure[ScriptT]
+  def startRemote(config: Config, hosts: RemoteHosts, socketDir: Option[os.Path]): ScriptT[Option[RemoteStart]] =
+    if hosts.isEmpty then none[RemoteStart].pure[ScriptT]
     else
       async[ScriptT] {
         val remote = config.remoteCommands
           .toRight(
-            msg"${config.name} does not take --ssh-linux or --ssh-macos: it reads your home or sends data only to the agent's API, and a command on a host can send data anywhere."
+            msg"${config.name} does not take ${RemoteSsh.flagsText}: it reads your home or sends data only to the agent's API, and a command or a copy on a host can send data anywhere."
           )
           .orFail
           .await
-        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus --ssh-linux and --ssh-macos cannot work.").await
-        progress(msg"Checks the shell and the system of ${hosts.map(h => show"${h.host} (${h.platform})").mkString(", ")} over ssh.").await
-        hosts.traverse_(h => RemoteSsh.runProbe(remote.ssh, h, remote.probeTimeout).liftToScript.flatMap(_.orFail)).await
-        Some(remote)
+        failUnless(socketDir.isDefined)(msg"No directory for the sockets of the sandbox. Thus ${RemoteSsh.flagsText} cannot work.").await
+        val all = (hosts.ssh.map(_.host) ++ hosts.scp).distinct
+        progress(msg"Checks ${all.mkString(", ")} over ssh.").await
+        hosts.ssh.traverse_(h => RemoteSsh.runProbe(remote.ssh, h, remote.probeTimeout).liftToScript.flatMap(_.orFail)).await
+        // A host of --scp must have SFTP. A host of --ssh-linux or --ssh-macos only
+        // gets no scp without it.
+        val scpHosts = all.filterA(host =>
+          RemoteSsh.runSftpProbe(remote.ssh, host, remote.probeTimeout).liftToScript.flatMap {
+            case Right(()) => true.pure[ScriptT]
+
+            case Left(why) if !hosts.scp.contains(host) =>
+              warn(why + show" Thus the agent cannot use scp with $host.").liftToScript.as(false)
+
+            case Left(why) => fail[Boolean](why)
+          }
+        ).await
+        Some(RemoteStart(remote, scpHosts))
       }
 
   /** Resolves Nix, saved, one-shot, and CLI `--ro`/`--rw` directories for a session. */
@@ -1761,24 +1804,28 @@ object Main:
       ))
     val socketDir = sessionDir(os.rel / show"$pid").await
     val remoteHosts = RemoteSsh.fromEnv.liftToScript.await.orFail.await
-    val remote = startRemote(config, remoteHosts, socketDir).await
-    // The answers "for this session" of agent-host-command's dialog, in a directory of
+    val remoteStart = startRemote(config, remoteHosts, socketDir).await
+    val remote = remoteStart.map(_.commands)
+    val scpHosts = remoteStart.toVector.flatMap(_.scpHosts)
+    // The answers "for this session" of agent-host-command's dialogs, in a directory of
     // their own: the agent gets `socketDir`. A file of an old session with the same PID
     // goes away.
-    val sessionRules = remote
-      .flatTraverse(_ =>
-        sessionDir(os.rel / show"$pid-ssh").flatMap(_.traverse(dir =>
-          val file = dir / "session-rules"
-          IO.blocking(os.remove(file, checkExists = false)).as(file)
-        ))
-      )
-      .await
+    val rulesDir = remote.flatTraverse(_ => sessionDir(os.rel / show"$pid-ssh")).await
+    def sessionFile(name: String): IO[Option[os.Path]] =
+      rulesDir.traverse(dir => IO.blocking(os.remove(dir / name, checkExists = false)).as(dir / name))
+    val sshSessionRules = sessionFile("session-rules").await
+    val scpSessionRules = sessionFile("scp-session-rules").await
     val remoteEnv = Env(
       RemoteSsh.env(remoteHosts).unwrap ++
-        sessionRules.map(file => SandboxEnvVar.SshSessionRules.name -> file.toString)
+        sshSessionRules.map(file => SandboxEnvVar.SshSessionRules.name -> file.toString) ++
+        scpSessionRules.map(file => SandboxEnvVar.ScpSessionRules.name -> file.toString) ++
+        remote.fold(Map.empty[String, String])(_ => RemoteSsh.scpEnv(scpHosts).unwrap)
     )
     val remoteAgentEnv = Env(
-      remote.map(_ => SandboxEnvVar.SshHosts.name -> remoteHosts.map(_.host.unwrap).mkString(" ")).toMap
+      remote.fold(Map.empty[String, String])(_ =>
+        Map(SandboxEnvVar.SshHosts.name -> remoteHosts.ssh.map(_.host.unwrap).mkString(" ")) ++
+          RemoteSsh.scpEnv(scpHosts).unwrap
+      )
     )
     // agent-approve's socket, in a directory of its own: the agent gets `socketDir`.
     // Without it, a request to a domain that is not listed fails without a question.
@@ -1822,6 +1869,11 @@ object Main:
       hostCommands.fold(next)(h => listen(socketDir.map(_ / h.socket), h.receiver, h.answerWait, next))
     def remoteOutside(next: Vector[CliWord]): Vector[CliWord] =
       remote.fold(next)(r => listen(socketDir.map(_ / r.socket), r.receiver, r.answerWait, next))
+    // Without `stderr`: the connection carries only SFTP's packets.
+    def scpOutside(next: Vector[CliWord]): Vector[CliWord] =
+      remote.map(_.scp).filter(_ => scpHosts.nonEmpty).fold(next)(s =>
+        listen(socketDir.map(_ / s.socket), s.receiver, s.answerWait, next, includeStderr = false)
+      )
     def clipboardOutside(next: Vector[CliWord]): Vector[CliWord] =
       clipboard.fold(next)(c => listen(socketDir.map(_ / c.socket), c.receiver, c.answerWait, next))
     def sharedMcpOutside(next: Vector[CliWord]): Vector[CliWord] =
@@ -1867,7 +1919,7 @@ object Main:
       withCommands(
         config.forwarding.shell,
         opener,
-        Vector(opener.bin) ++ remote.map(_.bin) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++
+        Vector(opener.bin) ++ remote.map(_.bin) ++ remote.map(_.scp.bin).filter(_ => scpHosts.nonEmpty) ++ hostCommands.map(_.bin) ++ clipboard.map(_.bin) ++
           sharedMcp.map(_.bin) ++ dirApproval.map(_.bin),
         CliWord.of(config.program)
       ) ++ args.unwrap.map(CliWord(_))
@@ -1899,7 +1951,7 @@ object Main:
         CommandWords(
           openerOutside(
             hostCommandsOutside(
-              remoteOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox))))))
+              remoteOutside(scpOutside(clipboardOutside(sharedMcpOutside(gitSshOutside(dirApprovalOutside(approvalOutside(sandbox)))))))
             )
           )
             .map(_.unwrap)

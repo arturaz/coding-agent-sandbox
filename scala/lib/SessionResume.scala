@@ -66,18 +66,18 @@ object SessionResume:
 
   /** The outer command words for `<agent>-mode <mode>` with the flags of `variant`, any
     * `--ro`/`--rw` flags, and the flags of `remoteHosts` (`--ssh-linux`,
-    * `--ssh-macos`).
+    * `--ssh-macos`, `--scp`).
     */
   def modePrefix(
       agent: CommandName,
       variant: ModeVariant,
       extraDirs: ExtraDirInputs,
-      remoteHosts: Vector[RemoteHost]
+      remoteHosts: RemoteHosts
   ): Vector[CliWord] =
     Vector(CliWord(show"$agent-mode"), CliWord(variant.mode.show)) ++ variant.words ++
       extraDirs.readOnly.flatMap(d => Vector(CliWord("--ro"), CliWord(d.unwrap))) ++
       extraDirs.readWrite.flatMap(d => Vector(CliWord("--rw"), CliWord(d.unwrap))) ++
-      RemoteSsh.words(remoteHosts) :+
+      remoteHosts.words :+
       CliWord("--")
 
   /** Environment encoding `words` in [[SandboxEnvVar.ResumePrefix]]. */

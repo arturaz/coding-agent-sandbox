@@ -1,6 +1,6 @@
 // The files of rules with one JSON rule on each line: the saved answers "Always" of a
 // dialog, and the answers "for this session". The rules of the commands on remote hosts
-// (`SshRule`) use them.
+// (`SshRule`) and of the copies with scp (`ScpRule`) use them.
 package agentsandbox.lib
 
 import cats.effect.IO

@@ -1,7 +1,7 @@
 # A NixOS VM in which a user runs `agent-shell claude` (the package of standalone.nix,
 # no Home Manager), and vm.py checks what the sandbox shows and lets through. The
 # machine has an ssh server for a mode with ssh, for git over ssh (`gitReadOnlyRepos`),
-# and for read-only ssh (`--ssh-linux`).
+# and for ssh and scp to a host (`--ssh-linux`, `--scp`).
 {
   pkgs,
   mkAgentSandbox,
@@ -103,15 +103,30 @@ let
         };
       }
 
-      # Read-only ssh (`--ssh-linux`) to the machine itself: a dialog that answers
-      # without a person, by the command in its text. vm.py reads what it asked. And
-      # rules in Nix: a deny rule wins over a read-only command.
+      # ssh (`--ssh-linux`) and scp (`--scp`) to the machine itself: a dialog that
+      # answers without a person, by the command or the copy in its text. vm.py reads
+      # what it asked. And rules in Nix: a deny rule wins over a read-only command.
       {
         programs.agent-sandbox.approvals.ssh.dialog = pkgs.writeShellApplication {
           name = "test-ssh-approval-dialog";
           text = ''
-            printf '%s\n' "$3" | sed -n 3p >> /tmp/ssh-approval-asked
-            case "$(printf '%s\n' "$3" | sed -n 3p)" in
+            asked=$(printf '%s\n' "$3" | sed -n 3p)
+            # A copy with scp: the answer comes from the name of the file.
+            case "$asked" in
+              "upload "* | "download "*)
+                printf '%s\n' "$asked" >> /tmp/scp-approval-asked
+                case "$asked" in
+                  *once*) echo allow-once ;;
+                  *session*) echo allow-session ;;
+                  *never*) echo deny-always ;;
+                  *always*) echo allow-always ;;
+                  *) echo deny ;;
+                esac
+                exit 0
+                ;;
+            esac
+            printf '%s\n' "$asked" >> /tmp/ssh-approval-asked
+            case "$asked" in
               "head "*) echo allow-always ;;
               id) echo deny-always ;;
               whoami) echo allow-once ;;
@@ -131,6 +146,37 @@ let
               "-i"
               "**"
             ]
+          ];
+        };
+      }
+
+      # scp: a download of a directory and a raw SFTP client in the home go through
+      # without a dialog, an upload into ~/scp-denied never.
+      {
+        programs.agent-sandbox.approvals.scp.rules.claude.ro-self = {
+          allow = [
+            {
+              direction = "download";
+              recursive = true;
+              local = "/**";
+              remote = "~/scp-allowed";
+            }
+
+            {
+              direction = "download";
+              recursive = true;
+              local = "/**";
+              remote = "~";
+            }
+          ];
+
+          deny = [
+            {
+              direction = "upload";
+              recursive = true;
+              local = "/**";
+              remote = "~/scp-denied/**";
+            }
           ];
         };
       }
@@ -283,10 +329,22 @@ pkgs.testers.runNixOSTest {
       };
     };
 
+    # A user on the ssh server with ssh but without SFTP: its key runs this command
+    # (`command=` in authorized_keys), which refuses the subsystem `sftp`.
+    users.users.carol.isNormalUser = true;
+
+    environment.etc."no-sftp".source = pkgs.writeShellScript "no-sftp" ''
+      case "$SSH_ORIGINAL_COMMAND" in
+        *sftp*) echo "no SFTP here" ;;
+        *) exec /bin/sh -c "$SSH_ORIGINAL_COMMAND" ;;
+      esac
+    '';
+
     environment.systemPackages = [
       commands
       pkgs.git
       pkgs.jdk_headless
+      pkgs.python3
     ];
 
     # For the mode `remote`, git over ssh and `--ssh-linux`.

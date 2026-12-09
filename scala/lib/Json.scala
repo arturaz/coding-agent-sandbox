@@ -151,14 +151,20 @@ object Json:
       .orFail
 
   /** `json` with `home` in place of `~`, at all depths. Only in the strings that are
-    * `~` or that start with `~/`, not in the keys of objects.
+    * `~` or that start with `~/`, not in the keys of objects, and not in string values
+    * of the fields in `keep` (such as `remote`, a path on a remote host).
     */
-  def inHome(json: ujson.Value, home: os.Path): ujson.Value = json match
+  def inHome(json: ujson.Value, home: os.Path, keep: Set[String] = Set("remote")): ujson.Value = json match
     case ujson.Str(text) if text == "~" || text.startsWith("~/") => ujson.Str(home.toString + text.drop(1))
 
-    case ujson.Arr(items) => ujson.Arr.from(items.map(inHome(_, home)))
+    case ujson.Arr(items) => ujson.Arr.from(items.map(inHome(_, home, keep)))
 
-    case ujson.Obj(fields) => ujson.Obj.from(fields.map((key, value) => key -> inHome(value, home)))
+    case ujson.Obj(fields) =>
+      ujson.Obj.from(fields.map {
+        case (key, value: ujson.Str) if keep.contains(key) => key -> value
+
+        case (key, value) => key -> inHome(value, home, keep)
+      })
 
     case other => other
 

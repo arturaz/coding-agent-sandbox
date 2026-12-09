@@ -1,12 +1,13 @@
 # The approval of requests to domains that are not listed (`programs.agent-sandbox.approvals`),
 # of requests to access directories outside the project (`approvals.dirs`), and of
-# commands on remote hosts (`approvals.ssh`).
+# commands on remote hosts (`approvals.ssh`), and of copies with scp (`approvals.scp`).
 # For network requests, nono's proxy holds the request and asks agent-approve
 # (scala/mains/AgentApprove.scala), outside the sandbox. For directories,
 # `agent-request-dir` inside the sandbox asks agent-dir-approve
 # (scala/mains/AgentDirApprove.scala), and approved grants take effect on the next
-# session start. For a command on a remote host of `--ssh-linux` or
-# `--ssh-macos` that is not read-only (`approvals.ssh`), agent-host-command
+# session start. For a command on a remote host of `--ssh-linux` or `--ssh-macos`
+# that is not read-only (`approvals.ssh`), and for each copy with scp to or from a host
+# of `--scp`, `--ssh-linux` or `--ssh-macos` (`approvals.scp`), agent-host-command
 # (scala/mains/AgentHostCommand.scala) asks outside the sandbox. `agent-approvals`
 # (scala/mains/AgentApprovals.scala) prints the saved network, directory and ssh rules
 # as Nix. See docs/agent-sandbox.md.
@@ -284,8 +285,8 @@ let
     ) cfg.dirs.rules
   );
 
-  # The remote host of an ssh rule: a host of `--ssh-linux` or `--ssh-macos`
-  # (`SshDestination` in agentsandbox.lib), or `*` for all of them.
+  # The remote host of an ssh or scp rule: a host of `--ssh-linux`, `--ssh-macos` or
+  # `--scp` (`SshDestination` in agentsandbox.lib), or `*` for all of them.
   sshHostPattern = "[*]|[A-Za-z0-9][A-Za-z0-9._@:-]*";
 
   # The command of an ssh rule: a name, not a path and not a wildcard
@@ -357,6 +358,125 @@ let
         ) hosts
       )
     ) cfg.ssh.rules
+  );
+
+  # A copy that an scp rule covers (`ScpRule` in agentsandbox.lib).
+  scpCopy = types.submodule {
+    options = {
+      direction = lib.mkOption {
+        type = types.enum [
+          "upload"
+          "download"
+        ];
+
+        description = "`upload`: from the sandbox to the host. `download`: from the host to the sandbox.";
+      };
+
+      recursive = lib.mkOption {
+        type = types.bool;
+        default = false;
+        description = "Whether the rule also covers a copy of a directory (`scp -r`).";
+      };
+
+      local = lib.mkOption {
+        type = types.str;
+        example = "/home/me/project/dist/**";
+        description = "The paths in the sandbox: an absolute path or pattern.";
+      };
+
+      remote = lib.mkOption {
+        type = types.str;
+        example = "~/releases/*";
+        description = "The paths on the host: `~`, `~/<path>` (in the home of your user there) or an absolute path or pattern.";
+      };
+    };
+  };
+
+  scpDestination = types.submodule {
+    options = {
+      allow = lib.mkOption {
+        type = types.listOf scpCopy;
+        default = [ ];
+        description = "The copies that go through without a dialog.";
+      };
+
+      deny = lib.mkOption {
+        type = types.listOf scpCopy;
+        default = [ ];
+        description = "The copies that fail without a dialog. A deny rule wins over an allow rule.";
+      };
+    };
+  };
+
+  # The scp rules of each instance as agent-host-command reads them (`ScpRule`).
+  scpRuleLists = lib.mapAttrs (
+    _: hosts:
+    lib.concatLists (
+      lib.mapAttrsToList (
+        host: d:
+        let
+          rule = answer: c: {
+            inherit answer host;
+            inherit (c)
+              direction
+              recursive
+              local
+              remote
+              ;
+          };
+        in
+        map (rule "Allow") d.allow ++ map (rule "Deny") d.deny
+      ) hosts
+    )
+  ) cfg.scp.rules;
+
+  # Why `path` is not a path of an scp rule (`FilePattern` in agentsandbox.lib), or
+  # nothing. `start` is the regular expression of its start.
+  scpPathErrors =
+    at: path: start:
+    let
+      parts = lib.tail (lib.splitString "/" path);
+    in
+    lib.optional (builtins.match start path == null) "${at}: ${path} does not match ${start}."
+    ++ lib.optional (
+      builtins.match ".*[[:cntrl:]].*" path != null
+      || lib.any (c: lib.hasInfix c path) [
+        "?"
+        "["
+        "]"
+        "\\"
+      ]
+    ) "${at}: ${path} has a control character or a glob character other than * and **."
+    ++ lib.optional (
+      path != "/" && lib.any (p: p == "" || p == "." || p == "..") parts
+    ) "${at}: ${path} has an empty, . or .. part."
+    ++ lib.optional (lib.any (
+      p: lib.hasInfix "**" p && p != "**"
+    ) parts) "${at}: in ${path}, ** is a whole part (/a/**/b, not /a**).";
+
+  scpErrors = lib.concatLists (
+    lib.mapAttrsToList (
+      instance: hosts:
+      let
+        at = "programs.agent-sandbox.approvals.scp.rules.${instance}";
+      in
+      lib.optional (
+        !lib.elem instance instances
+      ) "${at}: ${instance} is not an agent or profile (${lib.concatStringsSep ", " instances})."
+      ++ lib.concatLists (
+        lib.mapAttrsToList (
+          host: d:
+          lib.optional (
+            builtins.match sshHostPattern host == null
+          ) "${at}.\"${host}\": a host is * or matches ${sshHostPattern}."
+          ++ lib.concatMap (
+            c:
+            scpPathErrors "${at}.\"${host}\"" c.local "/.*"
+            ++ scpPathErrors "${at}.\"${host}\"" c.remote "~|~/.*|/.*"
+          ) (d.allow ++ d.deny)
+        ) hosts
+      )
+    ) cfg.scp.rules
   );
 
   # The dialog of the system. Its arguments: the seconds that it waits, the title and
@@ -616,7 +736,9 @@ in
           rest of the session, or always deny or allow it (a rule of this agent and
           profile, see `saved`). "Always allow" asks for the pattern that the rule
           covers. An allowed command runs as you on the host, and it can change the
-          host. Thus allow only a command that you know.
+          host. Thus allow only a command that you know. The same dialog asks about
+          each copy with scp (`approvals.scp`). Without it, only a copy that a rule
+          allows goes through.
         '';
       };
 
@@ -692,6 +814,55 @@ in
       };
     };
 
+    scp = {
+      rules = lib.mkOption {
+        type = types.attrsOf (types.attrsOf scpDestination);
+        default = { };
+
+        example = {
+          claude-work."web.example.com".allow = [
+            {
+              direction = "download";
+              local = "/home/me/project/**";
+              remote = "/var/log/nginx/*";
+            }
+          ];
+        };
+
+        description = ''
+          The rules of the copies with scp, for each agent and profile (`claude`,
+          `claude-work`), then for each host as the flag gives it, or `*` for all hosts.
+          A rule has the direction, whether it also covers `scp -r`, the local path and
+          the remote path. In a part of a path, `*` is any text, and `**` (a whole part)
+          is zero or more parts. A copy that a rule covers does not ask. A deny rule wins
+          over an allow rule. A copy that no rule covers asks in the dialog of
+          `approvals.ssh` (never without a rule or your answer). The rules have the same
+          form as the lines in `saved`.
+        '';
+      };
+
+      saved = lib.mkOption {
+        type = homePaths.type;
+        readOnly = true;
+        default = "${top.stateDir}/scp-approval-rules";
+
+        description = ''
+          The directory with the rules that your answers "Always deny" and "Always
+          allow" for scp add, outside the sandbox, on this machine only. One file for
+          each agent and profile, one rule on each line, as JSON. To forget an answer,
+          remove its line.
+        '';
+      };
+
+      ruleLists = lib.mkOption {
+        type = types.attrsOf (types.listOf types.attrs);
+        internal = true;
+        readOnly = true;
+        default = scpRuleLists;
+        description = "The scp rules of each agent and profile, as agent-host-command reads them (`ScpRule`).";
+      };
+    };
+
     pathEditor = lib.mkOption {
       type = types.package;
       internal = true;
@@ -738,6 +909,6 @@ in
     assertions = map (message: {
       assertion = false;
       inherit message;
-    }) (errors ++ dirErrors ++ sshErrors);
+    }) (errors ++ dirErrors ++ sshErrors ++ scpErrors);
   };
 }

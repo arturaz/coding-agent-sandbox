@@ -745,6 +745,104 @@ with subtest("--ssh-linux runs read-only commands on a host, and asks about the 
     # Without the flag, no ssh.
     machine.fail(shell("ssh ro-self uptime"))
 
+with subtest("--scp copies after a rule or the dialog, and lets through only the packets of the copy"):
+    # Uses ro-self and ro-bob of the subtest of --ssh-linux. carol has ssh without SFTP.
+    machine.succeed(as_alice(
+        "printf 'Host ro-carol\\n  HostName localhost\\n  User carol\\n  IdentityFile ~/.ssh/agent-remote\\n' >> ~/.ssh/config"
+        " && mkdir -p ~/scp-in ~/scp-denied ~/scp-allowed/sub"
+        " && echo remote-data > ~/scp-allowed/sub/f && echo top > ~/scp-allowed/t && echo host-secret-data > ~/host-secret"
+    ))
+    machine.succeed(
+        "install -d -o carol -m 700 /home/carol/.ssh"
+        " && (printf 'command=\"/etc/no-sftp\" '; cat /home/alice/.ssh/agent-remote.pub) > /home/carol/.ssh/authorized_keys"
+        " && chown carol /home/carol/.ssh/authorized_keys && chmod 600 /home/carol/.ssh/authorized_keys"
+    )
+    sc = "--scp ro-self"
+    # A rule of Nix: a download of a directory without a dialog.
+    out = machine.succeed(shell("scp -r ro-self:scp-allowed got && cat got/sub/f got/t", flags=sc))
+    assert "remote-data" in out and "top" in out, f"the download with -r: {out}"
+    # The dialog: once asks each time, for the session asks once, always goes into the
+    # file and asks in no later session. A deny rule of Nix does not ask.
+    for _ in range(2):
+        machine.succeed(shell(
+            "echo up-once > once.txt && echo up-session > session.txt && echo up-always > always.txt && echo x > never.txt && echo x > denied.txt"
+            " && scp once.txt ro-self:scp-in/ && scp once.txt ro-self:scp-in/"
+            " && scp -p session.txt ro-self:scp-in/ && scp -p session.txt ro-self:scp-in/"
+            " && scp always.txt ro-self:scp-in/"
+            " && ! scp never.txt ro-self:scp-in/ && ! scp denied.txt ro-self:scp-in/"
+            " && ! scp once.txt ro-self:scp-denied/"
+            " && scp ro-self:scp-in/once.txt back-once.txt && cat back-once.txt",
+            flags=sc,
+        ))
+    for name, text in [("once", "up-once"), ("session", "up-session"), ("always", "up-always")]:
+        got = machine.succeed(f"cat /home/alice/scp-in/{name}.txt").strip()
+        assert got == text, f"the upload of {name}.txt: {got!r}"
+    machine.fail("test -e /home/alice/scp-in/never.txt || test -e /home/alice/scp-denied/once.txt")
+    asked = machine.succeed("cat /tmp/scp-approval-asked")
+    project = "/home/alice/project"
+    upload = lambda f: f"upload {project}/{f} -> ro-self:~/scp-in"
+    download = f"download ro-self:~/scp-in/once.txt -> {project}/back-once.txt"
+    first = [upload(f) for f in ["once.txt", "once.txt", "session.txt", "always.txt", "never.txt", "denied.txt"]] + [download]
+    second = [upload("once.txt"), upload("once.txt"), upload("session.txt"), upload("denied.txt"), download]
+    assert asked == "\n".join(first + second) + "\n", f"the dialog of scp asked: {asked!r}"
+    saved = machine.succeed("cat /home/alice/.local/state/agent-sandbox/scp-approval-rules/claude")
+    assert '"answer":"Allow"' in saved and "always.txt" in saved and '"answer":"Deny"' in saved and "never.txt" in saved, (
+        f"the saved scp rules: {saved!r}"
+    )
+    # The wrapper refuses other options, two local or two remote paths, a host that is
+    # not of the session, a .. part and a glob. None of them asks.
+    machine.succeed("rm /tmp/scp-approval-asked")
+    for cmd in [
+        "scp -o ProxyCommand=touch\\ /tmp/proxied once.txt ro-self:x",
+        "scp -S /bin/sh once.txt ro-self:x",
+        "scp once.txt other.txt",
+        "scp ro-self:a ro-self:b",
+        "scp once.txt localhost:x",
+        "scp ro-self:../host-secret .",
+        "scp 'ro-self:*' .",
+    ]:
+        status, out = machine.execute(shell(cmd + " 2>&1", flags=sc))
+        assert status != 0, f"{cmd} did not fail: {out}"
+    machine.fail("test -e /tmp/proxied || test -e /tmp/scp-approval-asked")
+    # A raw SFTP client in the sandbox, with the ssh of scp and a request that a rule
+    # allows (a download of the home): only reads in the home go through.
+    raw = (
+        "scp_settings=$(grep -o '/nix/store/[^ ]*scp.json' \"$(command -v scp)\")"
+        " && openssh=$(dirname \"$(sed 's/.*\"scp\":\"\\([^\"]*\\)\".*/\\1/' \"$scp_settings\")\")"
+        " && ssh_of_scp=$(sed 's/.*\"ssh\":\"\\([^\"]*\\)\".*/\\1/' \"$scp_settings\")"
+        " && export AGENT_SANDBOX_SCP_REQUEST='"
+        '{"host":"ro-self","direction":"Download","recursion":"Recursive","preserve":"Default",'
+        f'"local":"{project}/raw","remote":"~"}}'
+        "'"
+        " && printf '%s\\n' '-rm host-secret' '-rename host-secret moved' '-chmod 777 host-secret'"
+        " '-ln -s host-secret link' '-put once.txt put.txt' '-mkdir newdir' '-get /etc/passwd passwd'"
+        " 'get host-secret raw-secret' > batch"
+        " && \"$openssh/sftp\" -S \"$ssh_of_scp\" -b batch ro-self 2>&1; cat raw-secret"
+    )
+    out = machine.succeed(shell(raw, flags=sc))
+    assert "host-secret-data" in out and "ermission denied" in out, f"the raw SFTP client: {out}"
+    machine.succeed("test -e /home/alice/host-secret")
+    machine.fail("test -e /home/alice/moved || test -e /home/alice/link || test -e /home/alice/put.txt || test -e /home/alice/newdir")
+    machine.fail(f"test -e {project}/passwd")
+    mode = machine.succeed("stat -c %a /home/alice/host-secret").strip()
+    assert mode != "777", "the raw SFTP client changed the mode"
+    # The checks of the start: a host of --scp without SFTP stops it, a host of
+    # --ssh-linux without SFTP gets a warning and no scp. The home mode and --offline
+    # do not take --scp.
+    status, out = machine.execute(shell("echo started", flags="--scp ro-carol") + " 2>&1")
+    assert status != 0 and "SFTP" in out and "started" not in out, f"--scp ro-carol did not stop the start: {status} {out}"
+    out = machine.succeed(shell("echo started; ! scp once.txt ro-carol:x", flags="--ssh-linux ro-carol") + " 2>&1")
+    assert "started" in out and "cannot use scp with ro-carol" in out, f"--ssh-linux ro-carol: {out}"
+    status, out = machine.execute(shell("echo started", flags=f"--offline {sc}") + " 2>&1")
+    assert status != 0 and "does not take" in out, f"--offline took --scp: {status} {out}"
+    status, out = machine.execute(shell("echo started", mode="home", cwd="~", flags=sc) + " 2>&1")
+    assert status != 0 and "does not take" in out, f"the home mode took --scp: {status} {out}"
+    # --ssh-linux gives scp too. Without a flag, there is no scp to a host.
+    machine.succeed(shell("! scp ro-self:scp-allowed/t x", flags="--ssh-linux ro-self"))
+    asked = machine.succeed("cat /tmp/scp-approval-asked")
+    assert asked == f"download ro-self:~/scp-allowed/t -> {project}/x\n", f"the dialog of scp with --ssh-linux asked: {asked!r}"
+    machine.fail(shell("scp ro-self:scp-allowed/t x"))
+
 with subtest("only a mode with --system reads /var/log, read-only"):
     machine.succeed("echo log-entry > /var/log/agent-sandbox-test.log && chmod 644 /var/log/agent-sandbox-test.log")
     machine.succeed("echo root-secret > /var/log/agent-sandbox-root.log && chmod 600 /var/log/agent-sandbox-root.log")

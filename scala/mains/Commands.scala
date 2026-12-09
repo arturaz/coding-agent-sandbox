@@ -25,6 +25,8 @@ object Main extends ScriptApp:
     Subcommand.machine(CommandName("agent-mcp"), Help("connect a coding agent to a shared sandboxed HTTP MCP server (nix/module/shared-mcp.nix)"), agentsandbox.mcp.Main.program, agentsandbox.mcp.Main.command),
     Subcommand.machine(CommandName("agent-mcp-host"), Help("manage shared sandboxed MCP servers for coding agents (nix/module/shared-mcp.nix)"), agentsandbox.mcp.Host.program, agentsandbox.mcp.Host.command),
     Subcommand.machine(CommandName("agent-git-ssh"), Help("fetch a listed git repository over ssh from a coding agent's sandbox (nix/module/git-ssh.nix)"), agentsandbox.git_ssh.Main.program, agentsandbox.git_ssh.Main.command),
+    Subcommand.machine(CommandName("agent-scp"), Help("copy a file between a coding agent's sandbox and a remote host with scp, after the user allows it (nix/module/sandbox.nix)"), agentsandbox.scp.Main.program, agentsandbox.scp.Main.command),
+    Subcommand.machine(CommandName("agent-scp-ssh"), Help("connect scp in a coding agent's sandbox to the SFTP server of a host, through agent-host-command (nix/module/sandbox.nix)"), agentsandbox.scp.Ssh.program, agentsandbox.scp.Ssh.command),
     Subcommand.machine(CommandName("agent-git-ssh-host"), Help("fetch a listed git repository over ssh for a coding agent, outside its sandbox (nix/module/git-ssh.nix)"), agentsandbox.git_ssh.Host.program, agentsandbox.git_ssh.Host.command)
   )
 

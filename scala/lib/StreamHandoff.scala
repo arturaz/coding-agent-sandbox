@@ -1,10 +1,10 @@
 // A stream through a socket of the sandbox (`$AGENT_SANDBOX_SOCKETS`) to a program
-// outside it, after its approval: git's fetch over ssh (agent-git-ssh). The client in
-// the sandbox sends its request as one line. The program outside (socat runs it for
-// each connection, with the connection as its input and output) answers `OK` or
-// `ERR <reason>` on one line. After `OK`, socat in the sandbox connects the client's
-// input and output to the socket, and the two programs exchange their data. See
-// docs/agent-sandbox.md.
+// outside it, after its approval: git's fetch over ssh (agent-git-ssh) and a copy with
+// scp (agent-scp-ssh). The client in the sandbox sends its request as one line. The
+// program outside (socat runs it for each connection, with the connection as its input
+// and output) answers `OK` or `ERR <reason>` on one line. After `OK`, socat in the
+// sandbox connects the client's input and output to the socket, and the two programs
+// exchange their data. See docs/agent-sandbox.md.
 package agentsandbox.lib
 
 import cats.effect.{ExitCode, IO}

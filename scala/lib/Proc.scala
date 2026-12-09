@@ -12,6 +12,7 @@ import scala.scalanative.posix.{errno, fcntl, signal, stdlib, unistd}
 import scala.scalanative.posix.sys.wait as posixWait
 import scala.scalanative.unsafe.*
 import scala.scalanative.unsigned.*
+import scodec.bits.ByteVector
 import yantl.Newtype
 
 /** A POSIX process ID. */
@@ -200,11 +201,43 @@ object Proc:
       env: Env = Env.empty,
       newlines: Newlines = Newlines.Dropped
   ): IO[(ExitStatus, Stdout)] =
+    outputBytes(proc, cwd, stdin, stderr, env).map((status, bytes) =>
+      val out = String(bytes.toArray, "UTF-8")
+      (status, Stdout(if newlines == Newlines.Kept then out else dropNewlines(out)))
+    )
+
+  /** As [[output]], with the output as bytes: for a program that writes binary data. */
+  def outputBytes(
+      proc: os.proc,
+      cwd: os.Path,
+      stdin: os.ProcessInput = os.Inherit,
+      stderr: Stderr = Stderr.Terminal,
+      env: Env = Env.empty
+  ): IO[(ExitStatus, ByteVector)] =
     spawned(proc, cwd, stdin, os.Pipe, if stderr == Stderr.IntoOutput then os.Pipe else os.Inherit, env, stderr)
       .use { p =>
-        untilEnded(p)(IO.blocking(String(p.stdout.readAllBytes(), "UTF-8"))).flatMap(out =>
-          waitFor(p).map(status => (status, Stdout(if newlines == Newlines.Kept then out else dropNewlines(out))))
-        )
+        untilEnded(p)(IO.blocking(ByteVector(p.stdout.readAllBytes()))).flatMap(out => waitFor(p).tupleRight(out))
+      }
+
+  /** Starts `proc` with pipes for stdin and stdout, runs `body` with it (killing
+    * `proc` on cancel so a blocking read unblocks on Scala Native), closes stdin, and
+    * waits for `proc` to exit.
+    */
+  def interact[A](
+      proc: os.proc,
+      cwd: os.Path,
+      stderr: Stderr = Stderr.Terminal,
+      env: Env = Env.empty
+  )(body: os.SubProcess => IO[A]): IO[(ExitStatus, A)] =
+    spawned(proc, cwd, os.Pipe, os.Pipe, if stderr == Stderr.IntoOutput then os.Pipe else os.Inherit, env, stderr)
+      .use { p =>
+        untilEnded(p) {
+          for
+            result <- body(p)
+            _ <- IO.blocking(p.stdin.close()).attempt
+            status <- waitFor(p)
+          yield (status, result)
+        }
       }
 
   /** As [[output]], but `proc`'s stderr goes into `filter`'s stdin (bash's `proc 2>

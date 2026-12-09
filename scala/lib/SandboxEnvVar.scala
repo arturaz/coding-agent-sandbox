@@ -22,11 +22,20 @@ enum SandboxEnvVar(val envVar: EnvVar):
   /** Whether the session has open network access, from agent-sandbox to agent-dir-approve. */
   case OpenNetwork extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_OPEN_NETWORK"))
 
-  /** Remote ssh hosts from agent-mode or agent-shell to agent-sandbox and agent-host-command. */
-  case SshRo extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SSH_RO"))
+  /** Remote hosts (`--ssh-linux`, `--ssh-macos`, `--scp`) from agent-mode or agent-shell to agent-sandbox and agent-host-command. */
+  case Remote extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_REMOTE"))
 
   /** Session ssh approval rules file from agent-sandbox to agent-host-command. */
   case SshSessionRules extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SSH_SESSION_RULES"))
+
+  /** Session scp approval rules file from agent-sandbox to agent-host-command. */
+  case ScpSessionRules extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SCP_SESSION_RULES"))
+
+  /** The hosts of scp after the probes, from agent-sandbox to agent-host-command and to `scp` in the sandbox. */
+  case ScpHosts extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SCP_HOSTS"))
+
+  /** One copy, from `scp` in the sandbox (agent-scp) to its ssh (agent-scp-ssh). */
+  case ScpRequest extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_SCP_REQUEST"))
 
   /** Host socket directory from agent-mcp-host to a peer MCP daemon sandbox. */
   case DaemonSocketDir extends SandboxEnvVar(EnvVar("AGENT_SANDBOX_DAEMON_SOCKET_DIR"))
@@ -57,8 +66,8 @@ enum SandboxEnvVar(val envVar: EnvVar):
 
   /** Whether a peer MCP daemon must unset this variable before it starts. */
   def clearForPeerDaemon: Boolean = this match
-    case Flags | ResumePrefix | ExtraDirs | Project | OpenNetwork | SshRo | SshSessionRules | Sockets | Name | Mode |
-        SshHosts | SessionFile | McpPort | McpWorkspace =>
+    case Flags | ResumePrefix | ExtraDirs | Project | OpenNetwork | Remote | SshSessionRules | ScpSessionRules |
+        ScpHosts | ScpRequest | Sockets | Name | Mode | SshHosts | SessionFile | McpPort | McpWorkspace =>
       true
 
     // DaemonManager sets this explicitly in `env` for the spawned daemon.

@@ -28,6 +28,15 @@
 //> using dep com.lihaoyi::upickle::4.4.3
 // URLs (agent-open-url) and the addresses of servers (ip4s, which it brings).
 //> using dep org.http4s::http4s-core::0.23.39
+// The packets of SFTP (the filter of `scp` in agent-host-command, scala/lib/Sftp.scala):
+// scodec's codecs, fs2-scodec's decoder of a stream of bytes, and fs2-io's streams of
+// a program's input and output. The fs2 version is the one that http4s-core brings.
+//> using dep org.scodec::scodec-core::2.3.3
+//> using dep co.fs2::fs2-scodec::3.15.0
+//> using dep co.fs2::fs2-io::3.15.0
+// The unit tests (scala/unit/, files `*.test.scala`): weaver, with cats-effect.
+//> using test.dep org.typelevel::weaver-cats::0.13.1
+//> using testFramework weaver.framework.CatsEffect
 // -Wunused without explicits and patvars: dotty-cps-async's expansion of `async[F] { ... }`
 // warns "unused explicit parameter" about every async block
 // (https://github.com/dotty-cps-async/dotty-cps-async/issues/143). It also warns

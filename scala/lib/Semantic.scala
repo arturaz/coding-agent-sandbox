@@ -21,6 +21,13 @@ trait IntNewtype extends Newtype.WithoutValidationOf[Int]:
   given Show[Type] = Show.show(_.unwrap.toString)
   given upickle.default.ReadWriter[Type] = upickle.default.readwriter[Int].bimap(_.unwrap, apply)
 
+/** A newtype over a whole number of 64 bits, shown as it is and read and written by
+  * upickle as a JSON number.
+  */
+trait LongNewtype extends Newtype.WithoutValidationOf[Long]:
+  given Show[Type] = Show.show(_.unwrap.toString)
+  given upickle.default.ReadWriter[Type] = upickle.default.readwriter[Long].bimap(_.unwrap, apply)
+
 /** A message for a person: an error, a warning, a line of a report. Messages end with
   * a period, so more sentences can be appended. Made with `msg"..."`.
   */
@@ -70,6 +77,27 @@ abstract class MatchingText(pattern: Regex, what: Noun)
   given Show[Type] = Show.show(_.unwrap)
 
   /** upickle reads only a text that matches: the settings fail with the error. */
+  given upickle.default.ReadWriter[Type] = upickle.default
+    .readwriter[String]
+    .bimap(_.unwrap, text => parse(text).fold(why => throw IllegalArgumentException(why.unwrap), identity))
+
+  /** `text` as this newtype, or why it is not. */
+  def parse(text: String): Either[Message, Type] = make.asString(text).left.map(Message(_))
+
+/** The error of a [[CheckedText]]: why `text` is not what it must be. */
+final case class NotValid(text: String, why: String) derives CanEqual:
+  override def toString: String = why
+
+/** A newtype over text that `check` accepts: it gives why not, or None. For a rule
+  * that a regular expression cannot say.
+  */
+abstract class CheckedText(check: String => Option[String])
+    extends Newtype.ValidatedOf(
+      Validator.of(ValidatorRule.of[String, NotValid](text => check(text).map(NotValid(text, _))))
+    ):
+  given Show[Type] = Show.show(_.unwrap)
+
+  /** upickle reads only a text that `check` accepts: the settings fail with the error. */
   given upickle.default.ReadWriter[Type] = upickle.default
     .readwriter[String]
     .bimap(_.unwrap, text => parse(text).fold(why => throw IllegalArgumentException(why.unwrap), identity))

@@ -14,7 +14,9 @@
 #   log, ps, ... With `ssh`, `ssh <host> <command>`.
 # - the flags `--ssh-linux <host>` and `--ssh-macos <host>` of a session (not with
 #   network `api`): `ssh <host> <command>` with the read-only commands of
-#   host-commands.nix, and others after a dialog (`remoteCommands`).
+#   host-commands.nix, and others after a dialog (`remoteCommands`). With these flags
+#   or `--scp <host>`, `scp` copies files to and from the host after a dialog
+#   (`remoteCommands.scp`).
 # - files `home`: it reads the user's home, but not `homeHidden` (sandbox-settings.nix).
 #   It reaches only the agent's own domains that do not send data to other persons,
 #   and writes only to its own home.
@@ -146,6 +148,7 @@ let
     sharedMcp = "shared-mcp.sock";
     dirApproval = "dir_approval.sock";
     remoteCommand = "remote-command.sock";
+    scp = "scp.sock";
   };
 
   # nono waits for agent-approve longer than its dialog waits for the user. Then nono,
@@ -305,6 +308,7 @@ let
     outputLimit = 4 * 1024 * 1024;
     shell = lib.getExe pkgs.dash;
     remote = null;
+    scp = null;
   };
 
   # The socats wait longer than agent-host-command for its answer.
@@ -367,8 +371,8 @@ let
   # hostCommandClient.
   hostCommandBin = commands: clientLinks hostCommandClient (lib.attrNames commands);
 
-  # The `ssh` of a session with `--ssh-linux` or `--ssh-macos` (`RemoteCommands`
-  # in agent-sandbox). It sends a command for a host of these flags
+  # The `ssh` of a session with `--ssh-linux` or `--ssh-macos` (`RemoteCommands` in
+  # agent-sandbox). It sends a command for a host of these flags
   # (`AGENT_SANDBOX_SSH_HOSTS`, from agent-sandbox) to the socket of
   # `remoteCommands`. It sends a command for another host to the socket of the mode's
   # `ssh` hosts (modes.nix), when the session has it. Each agent-host-command checks
@@ -394,6 +398,35 @@ let
         exec ${remote}/bin/ssh "$@"
       '';
     };
+
+  # After scp or the SFTP server closed its side, socat waits this long for the rest of
+  # the data from the other side.
+  scpAnswerWait = 60;
+
+  # scp's ssh in the sandbox (`scp -S`, agent-scp-ssh): it sends the copy to the socket
+  # of scp, then connects scp to it.
+  scpSsh = scriptsCommand {
+    name = "agent-scp-ssh";
+    passArgs = true;
+
+    settings = {
+      socket = sockets.scp;
+      socat = lib.getExe pkgs.socat;
+      answerWait = scpAnswerWait;
+    };
+  };
+
+  # The `scp` of a session with hosts of scp (agent-scp): OpenSSH's scp with SFTP and
+  # with scpSsh as its ssh.
+  scpCommand = scriptsCommand {
+    name = "scp";
+    subcommand = "agent-scp";
+
+    settings = {
+      scp = "${cfg.sshPackage}/bin/scp";
+      ssh = lib.getExe scpSsh;
+    };
+  };
 
   # Linux: when the sandbox stops (`setpriv --pdeathsig` sends TERM), removes each of
   # its arguments that is an empty directory (`projectFixedDirs`). rmdir removes only
@@ -618,7 +651,7 @@ let
 
         f-remote =
           lib.optional (!apiNetwork)
-            "ssh <host> on the hosts of --ssh-linux and --ssh-macos: the read-only commands without a question${lib.optionalString cfg.approvals.ssh.enable ", the others after you allow them in a dialog"} (programs.agent-sandbox.approvals.ssh)";
+            "ssh <host> on the hosts of --ssh-linux and --ssh-macos: the read-only commands without a question${lib.optionalString cfg.approvals.ssh.enable ", the others after you allow them in a dialog"} (programs.agent-sandbox.approvals.ssh); scp with the hosts of --scp, --ssh-linux and --ssh-macos${lib.optionalString cfg.approvals.ssh.enable ", each copy after you allow it in a dialog"} (programs.agent-sandbox.approvals.scp)";
 
         e-shared-mcp =
           lib.optional (!apiNetwork && cfg.sharedMcp != { })
@@ -963,12 +996,25 @@ let
             answerWait = hostCommandWait;
           };
 
-      # `ssh <host> <command>` on the hosts of `--ssh-linux` and `--ssh-macos`,
-      # which agent-sandbox gets when it starts (`RemoteCommands`). Not with
-      # `apiNetwork` (also the home mode): the agent sends data only to its API, and a
-      # command on a host can send data anywhere. Not in the install sandbox or an MCP
-      # daemon sandbox.
+      # `ssh <host> <command>` on the hosts of `--ssh-linux` and `--ssh-macos`, and scp
+      # with the hosts of `--scp` and of these flags, which agent-sandbox gets when it
+      # starts (`RemoteCommands`). Not with `apiNetwork` (also the home mode): the agent
+      # sends data only to its API, and a command or a copy on a host can send data
+      # anywhere. Not in the install sandbox or an MCP daemon sandbox.
       remoteCommands =
+        let
+          # The dialog of ssh, also for scp. None: a command or a copy that no rule
+          # allows fails.
+          dialog =
+            if cfg.approvals.ssh.enable then
+              {
+                program = lib.getExe cfg.approvals.ssh.dialog;
+                pathEditor = lib.getExe cfg.approvals.pathEditor;
+                inherit (cfg.approvals) timeout;
+              }
+            else
+              null;
+        in
         if apiNetwork || updateMode || isMcpDaemon then
           null
         else
@@ -989,16 +1035,7 @@ let
                     instance = agentName;
                     rules = cfg.approvals.ssh.ruleLists.${agentName} or [ ];
                     saved = "${cfg.approvals.ssh.saved}/${agentName}";
-
-                    dialog =
-                      if cfg.approvals.ssh.enable then
-                        {
-                          program = lib.getExe cfg.approvals.ssh.dialog;
-                          pathEditor = lib.getExe cfg.approvals.pathEditor;
-                          inherit (cfg.approvals) timeout;
-                        }
-                      else
-                        null;
+                    inherit dialog;
                   };
                 };
               };
@@ -1009,6 +1046,33 @@ let
             answerWait = remoteCommandWait;
             ssh = lib.getExe cfg.sshPackage;
             probeTimeout = hostCommandTimeout;
+
+            scp = {
+              receiver = lib.getExe (scriptsCommand {
+                name = "${name}-scp";
+                subcommand = "agent-host-command";
+
+                settings = hostCommandSettings // {
+                  commands = { };
+
+                  scp = {
+                    ssh = lib.getExe cfg.sshPackage;
+
+                    approval = {
+                      inherit name;
+                      instance = agentName;
+                      rules = cfg.approvals.scp.ruleLists.${agentName} or [ ];
+                      saved = "${cfg.approvals.scp.saved}/${agentName}";
+                      inherit dialog;
+                    };
+                  };
+                };
+              });
+
+              bin = "${scpCommand}/bin";
+              socket = sockets.scp;
+              answerWait = scpAnswerWait;
+            };
           };
 
       # Not in the install sandbox or an MCP daemon sandbox: they do not need the clipboard.

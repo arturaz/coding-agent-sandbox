@@ -108,7 +108,7 @@ object SshPattern:
 
 /** The hosts that a rule covers. */
 enum SshHosts:
-  /** All hosts of `--ssh-linux` and `--ssh-macos`: `*`. */
+  /** All hosts of `--ssh-linux`, `--ssh-macos` and `--scp`: `*`. */
   case All
 
   case Only(host: SshDestination)

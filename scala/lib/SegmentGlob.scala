@@ -1,6 +1,7 @@
 // Patterns of paths by their segments (the parts between `/`): `*` in a segment is any
 // text in that segment, and `**` (a whole segment) is zero or more segments. The paths
-// of HTTPS requests (`PathPattern` in Http.scala) use them.
+// of HTTPS requests (`PathPattern` in Http.scala) and the paths of scp's rules
+// (`FilePattern` in ScpRule.scala) use them.
 package agentsandbox.lib
 
 object SegmentGlob:

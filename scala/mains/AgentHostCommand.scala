@@ -12,21 +12,30 @@
 // most `outputLimit` bytes.
 //
 // With `remote`, it runs `ssh <host> <command> [<argument>...]` on a host of
-// `--ssh-linux` or `--ssh-macos` (`RemoteSsh.hostsEnvVar`, from agent-sandbox).
+// `--ssh-linux` or `--ssh-macos` (`RemoteSsh.fromEnv`, from agent-sandbox).
 // A deny rule (`SshRule`: the Nix settings, the saved answers, the answers of the
 // session) refuses it. A read-only command of the host's system (`RemoteRules`) runs
 // without a question, and so does a command that an allow rule covers. Else
 // `SshDialog` asks the user. ssh gets the command and each argument in single quotes
 // (`CommandLine.ofAllQuoted`): the host's shell runs the words as they are.
+//
+// With `scp`, it lets through one copy with scp to or from a host of scp
+// (`RemoteSsh.scpFromEnv`, from agent-sandbox). Its input is the request of agent-scp-ssh
+// (`ScpRequest`, one line), then SFTP's packets. A deny rule (`ScpRule`) refuses the
+// copy, an allow rule lets it through, and else the dialog of ssh asks the user. Never
+// without a rule or the user. Then it answers `OK` (`StreamHandoff`), starts the SFTP
+// server of the host (`ssh -s <host> sftp`), and lets through only the packets of this
+// copy (`SftpProxy`, `SftpFilter`).
 // See docs/agent-sandbox.md.
 package agentsandbox.host_command
 
-import cats.effect.{ExitCode, IO}
+import cats.effect.{ExitCode, IO, Resource}
 import cats.syntax.all.*
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
 import agentsandbox.lib.*
 import agentsandbox.lib.given
+import scodec.bits.ByteVector
 
 /** A command of the list on this machine.
   *
@@ -56,7 +65,8 @@ object Rule:
   */
 final case class SshDialog(program: os.Path, pathEditor: os.Path, timeout: Seconds) derives upickle.default.Reader
 
-/** The rules of the commands on remote hosts (`approvals.ssh` in approvals.nix).
+/** The rules of the commands on remote hosts (`approvals.ssh` in approvals.nix), or of
+  * the copies with scp (`approvals.scp`): `SshRule` or `ScpRule`.
   *
   * @param name
   *   The command of the sandbox (`claude`, `agent-shell-claude`), for the dialog.
@@ -68,12 +78,13 @@ final case class SshDialog(program: os.Path, pathEditor: os.Path, timeout: Secon
   *   The file with the rules that the answers "Always deny" and "Always allow" add.
   *   Outside the sandbox: the agent cannot change it.
   * @param dialog
-  *   None: a command that no rule decides fails (`approvals.ssh.enable` is false).
+  *   None: a command or a copy that no rule decides fails (`approvals.ssh.enable` is
+  *   false).
   */
-final case class SshApproval(
+final case class RemoteApproval[R](
     name: CommandName,
     instance: CommandName,
-    rules: Vector[SshRule],
+    rules: Vector[R],
     saved: os.Path,
     dialog: Option[SshDialog]
 ) derives upickle.default.Reader
@@ -84,7 +95,16 @@ final case class SshApproval(
   *   ssh's program. It uses the user's ssh settings and ssh agent, with
   *   `RemoteSsh.safeOptions`.
   */
-final case class Remote(ssh: os.Path, rules: RemoteRules, approval: SshApproval) derives upickle.default.Reader
+final case class Remote(ssh: os.Path, rules: RemoteRules, approval: RemoteApproval[SshRule])
+    derives upickle.default.Reader
+
+/** Copies with scp to and from the hosts of scp.
+  *
+  * @param ssh
+  *   ssh's program, which starts the SFTP server of the host, with
+  *   `RemoteSsh.safeOptions`.
+  */
+final case class ScpCopy(ssh: os.Path, approval: RemoteApproval[ScpRule]) derives upickle.default.Reader
 
 /** The settings nix/module/sandbox.nix writes.
   *
@@ -100,13 +120,17 @@ final case class Remote(ssh: os.Path, rules: RemoteRules, approval: SshApproval)
   * @param remote
   *   None: no `ssh` to the hosts of `--ssh-linux` and `--ssh-macos`. Some: this
   *   agent-host-command runs only that (`commands` is empty).
+  * @param scp
+  *   None: no copies with scp. Some: this agent-host-command lets through only one copy
+  *   (`commands` is empty, `remote` is None).
   */
 final case class Config(
     commands: Map[CommandName, Rule],
     timeout: Seconds,
     outputLimit: Bytes,
     shell: os.Path,
-    remote: Option[Remote]
+    remote: Option[Remote],
+    scp: Option[ScpCopy]
 ) derives upickle.default.Reader
 
 /** A request: the command's name and the agent's arguments. */
@@ -153,7 +177,7 @@ enum SshAnswer(val word: String):
 /** What agent-host-command needs for a command on a remote host, besides `Remote`.
   *
   * @param hosts
-  *   The hosts of the session (`RemoteSsh.hostsEnvVar`).
+  *   The hosts of `--ssh-linux` and `--ssh-macos` of the session (`RemoteSsh.fromEnv`).
   * @param sessionRules
   *   The file of the answers "for this session" (`RemoteSsh.sessionRulesEnvVar`).
   *   None: such an answer applies to this command only.
@@ -314,8 +338,27 @@ object Main:
       .flatMap(word => SshAnswer.values.find(_.word == word))
       .getOrElse(SshAnswer.Deny)
 
-  /** Asks the user about `call`. A dialog that fails denies. */
-  def ask(approval: SshApproval, dialog: SshDialog, call: RemoteCall): IO[SshAnswer] =
+  /** Asks the user with `dialog`. A dialog that fails denies. */
+  def askDialog(dialog: SshDialog, title: String, body: String): IO[SshAnswer] =
+    Proc
+      .output(os.proc(dialog.program, dialog.timeout.unwrap.toString, title, body), os.root, stdin = os.Pipe)
+      .map((status, out) => if status.isSuccess then dialogAnswer(out) else SshAnswer.Deny)
+      .handleError(_ => SshAnswer.Deny)
+
+  /** Asks the user for the rule of "Always allow", with `start` in the editor. Left:
+    * the user gave no rule, or the editor failed.
+    */
+  def askEditor(dialog: SshDialog, title: String, body: String, start: CommandLine, what: CommandName): IO[Either[Message, CommandLine]] =
+    Proc
+      .output(os.proc(dialog.pathEditor, dialog.timeout.unwrap.toString, title, body, start.unwrap), os.root, stdin = os.Pipe)
+      .map((status, out) =>
+        if !status.isSuccess || out.unwrap.trim.isEmpty then Left(msg"$what: the user gave no rule. Thus it did not run.")
+        else Right(CommandLine(out.unwrap.trim))
+      )
+      .handleError(_ => Left(msg"$what: the editor of the rule failed. Thus it did not run."))
+
+  /** Asks the user about `call`. */
+  def ask(approval: RemoteApproval[SshRule], dialog: SshDialog, call: RemoteCall): IO[SshAnswer] =
     val host = call.host.host
     val title = show"${approval.name}: ssh $host"
     val body = show"""The agent asks to run this command on $host, as your user there:
@@ -323,38 +366,30 @@ object Main:
                      |${CommandLine.of(call.words.map(_.unwrap))}
                      |
                      |It is not a read-only command of the sandbox, and it can change $host or send data from it. "Allow once" runs only this command. The answers for this session cover this command on $host until the session ends. "Always" applies to all sessions of ${approval.instance}. "Always allow" then asks for the rule: you can change the arguments to * (any one word) or ** (at the end: any words), and the host to * (all hosts).""".stripMargin
-    Proc
-      .output(os.proc(dialog.program, dialog.timeout.unwrap.toString, title, body), os.root, stdin = os.Pipe)
-      .map((status, out) => if status.isSuccess then dialogAnswer(out) else SshAnswer.Deny)
-      .handleError(_ => SshAnswer.Deny)
+    askDialog(dialog, title, body)
 
-  /** Asks the user for the rule of "Always allow" for `call`. None: no rule. */
-  def askRule(approval: SshApproval, dialog: SshDialog, call: RemoteCall): IO[Either[Message, SshRule]] =
+  /** Asks the user for the rule of "Always allow" for `call`. */
+  def askRule(approval: RemoteApproval[SshRule], dialog: SshDialog, call: RemoteCall): IO[Either[Message, SshRule]] =
     val host = call.host.host
-    val start = SshRule.editorText(host, call.command, call.args)
     val title = show"${approval.name}: always allow on $host"
     val body = show"The rule that you always allow, in all sessions of ${approval.instance}: the host (or * for all hosts), the command, then its arguments. * is any one word, and ** (only at the end) is any words. The rule must cover the agent's command."
-    Proc
-      .output(os.proc(dialog.pathEditor, dialog.timeout.unwrap.toString, title, body, start.unwrap), os.root, stdin = os.Pipe)
-      .map((status, out) =>
-        if !status.isSuccess || out.unwrap.trim.isEmpty then Left(msg"$ssh: the user gave no rule. Thus the command did not run.")
-        else SshRule.fromEditor(CommandLine(out.unwrap.trim), host, call.command, call.args)
-      )
-      .handleError(_ => Left(msg"$ssh: the editor of the rule failed. Thus the command did not run."))
+    askEditor(dialog, title, body, SshRule.editorText(host, call.command, call.args), ssh).map(
+      _.flatMap(SshRule.fromEditor(_, host, call.command, call.args))
+    )
 
   /** Saves `rule` in `file`, and gives a note when that fails. */
-  def keep(file: os.Path, rule: SshRule): IO[Vector[Message]] =
+  def keep[R: upickle.default.Writer](file: os.Path, rule: R, what: CommandName): IO[Vector[Message]] =
     RuleLines
       .save(file, rule)
       .as(Vector.empty[Message])
-      .handleError(e => Vector(msg"$ssh: the answer is not saved in $file: ${String.valueOf(e.getMessage)}."))
+      .handleError(e => Vector(msg"$what: the answer is not saved in $file: ${String.valueOf(e.getMessage)}."))
 
   /** Saves the answer `answer` for the session: in `session.sessionRules`, when the line
     * covers only `call`. Else it gives a note: the answer covers only this command.
     */
   def keepForSession(session: RemoteSession, answer: RuleAnswer, call: RemoteCall): IO[Vector[Message]] =
     session.sessionRules match
-      case Some(file) if exactlySaved(call) => keep(file, exactRule(answer, call))
+      case Some(file) if exactlySaved(call) => keep(file, exactRule(answer, call), ssh)
 
       case Some(_) | None => IO.pure(Vector(msg"$ssh: the answer for the session covers only this command."))
 
@@ -371,7 +406,7 @@ object Main:
         )
 
       case SshAnswer.DenyAlways =>
-        keep(approval.saved, exactRule(RuleAnswer.Deny, call)).as(
+        keep(approval.saved, exactRule(RuleAnswer.Deny, call), ssh).as(
           Verdict.Refuse(msg"$ssh: the user always denies this command on $host.")
         )
 
@@ -383,21 +418,49 @@ object Main:
         askRule(approval, dialog, call).flatMap {
           case Left(why) => IO.pure(Verdict.Refuse(why))
 
-          case Right(rule) => keep(approval.saved, rule).map(Verdict.Run(call.words, _))
+          case Right(rule) => keep(approval.saved, rule, ssh).map(Verdict.Run(call.words, _))
         }
     }
 
-  /** The rules of the Nix settings, of the saved answers and of the session. */
-  def rules(approval: SshApproval, session: RemoteSession): IO[Vector[SshRule]] =
-    (SshRule.readFile(approval.saved), session.sessionRules.traverse(SshRule.readFile).map(_.toVector.flatten))
-      .mapN(approval.rules ++ _ ++ _)
-
-  /** What agent-host-command does with `call`: see the header of this file. One dialog
-    * at a time: the lock serializes them, and after it, the rules can have an answer of
-    * the dialog before.
+  /** The rules of the Nix settings, of the saved answers (`read` reads a file) and of
+    * the session.
     */
+  def rules[R](approval: RemoteApproval[R], session: Option[os.Path], read: os.Path => IO[Vector[R]]): IO[Vector[R]] =
+    (read(approval.saved), session.traverse(read).map(_.toVector.flatten)).mapN(approval.rules ++ _ ++ _)
+
+  /** What the rules decide (`byRules`), else what the user answers in `dialog`
+    * (`answer`), else `off` when the dialog is off. One dialog at a time: the lock
+    * `lock` serializes them, and after it, the rules can have an answer of the dialog
+    * before.
+    */
+  def ruledOrAsked[R, V](
+      approval: RemoteApproval[R],
+      all: IO[Vector[R]],
+      byRules: Vector[R] => Option[V],
+      off: => V,
+      lock: os.RelPath
+  )(answer: SshDialog => IO[V]): IO[V] =
+    all.flatMap(rules =>
+      byRules(rules) match
+        case Some(verdict) => IO.pure(verdict)
+
+        case None =>
+          approval.dialog match
+            case None => IO.pure(off)
+
+            case Some(dialog) =>
+              Files.exclusiveLock(approval.saved / os.up / lock).use(_ =>
+                all.flatMap(again =>
+                  byRules(again) match
+                    case Some(verdict) => IO.pure(verdict)
+
+                    case None => answer(dialog)
+                )
+              )
+    )
+
+  /** What agent-host-command does with `call`: see the header of this file. */
   def decide(remote: Remote, session: RemoteSession, call: RemoteCall): IO[Verdict] =
-    val approval = remote.approval
     val host = call.host.host
     def byRules(all: Vector[SshRule]): Option[Verdict] =
       SshRule.decide(all, host, call.command, call.args) match
@@ -412,30 +475,18 @@ object Main:
                 case Some(RuleAnswer.Allow) => Some(Verdict.Run(call.words, Vector.empty))
 
                 case Some(RuleAnswer.Deny) | None => None
-    rules(approval, session).flatMap(all =>
-      byRules(all) match
-        case Some(verdict) => IO.pure(verdict)
-
-        case None =>
-          approval.dialog match
-            case None =>
-              IO.pure(Verdict.Refuse(readOnly(remote, call).left.getOrElse(msg"$ssh: no rule allows this command.") + " No rule allows it, and the dialog is off (programs.agent-sandbox.approvals.ssh.enable)."))
-
-            case Some(dialog) =>
-              Files.exclusiveLock(approval.saved / os.up / "ssh-approve.lock").use(_ =>
-                rules(approval, session).flatMap(again =>
-                  byRules(again) match
-                    case Some(verdict) => IO.pure(verdict)
-
-                    case None => answered(remote, dialog, session, call)
-                )
-              )
+    val off = Verdict.Refuse(
+      readOnly(remote, call).left.getOrElse(msg"$ssh: no rule allows this command.") +
+        " No rule allows it, and the dialog is off (programs.agent-sandbox.approvals.ssh.enable)."
+    )
+    ruledOrAsked(remote.approval, rules(remote.approval, session.sessionRules, SshRule.readFile), byRules, off, os.rel / "ssh-approve.lock")(
+      answered(remote, _, session, call)
     )
 
   /** The answer to a request for a command on a remote host. */
   def remoteAnswer(config: Config, remote: Remote, request: Request): IO[Answer] = async[IO] {
-    val hosts = RemoteSsh.fromEnv.await
-    val sessionRules = IO(sys.env.get(SandboxEnvVar.SshSessionRules.name).filter(_.startsWith("/")).map(os.Path(_))).await
+    val hosts = RemoteSsh.fromEnv.await.map(_.ssh)
+    val sessionRules = sessionFile(SandboxEnvVar.SshSessionRules).await
     val call = hosts.flatMap(parseRemote(request, _))
     call match
       case Left(why) => Answer(refused, Stdout(""), Vector(why))
@@ -450,15 +501,155 @@ object Main:
             answer.copy(notes = notes ++ answer.notes)
   }
 
+  /** The file of the answers "for this session" in `variable`. None: such an answer
+    * applies to this command or copy only.
+    */
+  def sessionFile(variable: SandboxEnvVar): IO[Option[os.Path]] =
+    IO(sys.env.get(variable.name).filter(_.startsWith("/")).map(os.Path(_)))
+
+  /** The name of the copies with scp in messages. */
+  val scp: CommandName = CommandName("scp")
+
+  /** Asks the user about `request`. */
+  def askCopy(approval: RemoteApproval[ScpRule], dialog: SshDialog, request: ScpRequest): IO[SshAnswer] =
+    val host = request.host
+    val change = request.direction match
+      case ScpDirection.Upload => show"It can add or change files on $host."
+
+      case ScpDirection.Download => show"It brings data from $host into the sandbox."
+    val title = show"${approval.name}: scp $host"
+    val body = show"""The agent asks to copy with scp, as your user on $host:
+                     |
+                     |${request.line}
+                     |
+                     |$change "Allow once" allows only this copy. The answers for this session cover this copy until the session ends. "Always" applies to all sessions of ${approval.instance}. "Always allow" then asks for the rule: you can change a part of a path to * (any text in that part) or ** (any parts), and the host to * (all hosts).""".stripMargin
+    askDialog(dialog, title, body)
+
+  /** Asks the user for the rule of "Always allow" for `request`. */
+  def askCopyRule(approval: RemoteApproval[ScpRule], dialog: SshDialog, request: ScpRequest): IO[Either[Message, ScpRule]] =
+    val title = show"${approval.name}: always allow scp to and from ${request.host}"
+    val body = show"The rule that you always allow, in all sessions of ${approval.instance}: the host (or * for all hosts), upload or download, -r for a directory, the local path and the remote path. In a part of a path, * is any text, and ** is any parts. The rule must cover the agent's copy."
+    askEditor(dialog, title, body, ScpRule.editorText(request), scp).map(_.flatMap(ScpRule.fromEditor(_, request)))
+
+  /** Saves the answer `answer` for `request` in `file`, when a rule can cover only this
+    * copy.
+    */
+  def keepCopy(file: Option[os.Path], answer: RuleAnswer, request: ScpRequest): IO[Unit] =
+    (file, ScpRule.exact(answer, request)).tupled.traverse_((f, rule) => keep(f, rule, scp))
+
+  /** What the user's answer to `request` does. Right: the copy goes through. */
+  def answeredCopy(approval: RemoteApproval[ScpRule], dialog: SshDialog, session: Option[os.Path], request: ScpRequest): IO[Either[Message, Unit]] =
+    val host = request.host
+    askCopy(approval, dialog, request).flatMap {
+      case SshAnswer.Deny => IO.pure(Left(msg"$scp: the user denied this copy with $host."))
+
+      case SshAnswer.DenySession =>
+        keepCopy(session, RuleAnswer.Deny, request).as(Left(msg"$scp: the user denied this copy with $host for this session."))
+
+      case SshAnswer.DenyAlways =>
+        keepCopy(Some(approval.saved), RuleAnswer.Deny, request).as(Left(msg"$scp: the user always denies this copy with $host."))
+
+      case SshAnswer.AllowOnce => IO.pure(Right(()))
+
+      case SshAnswer.AllowSession => keepCopy(session, RuleAnswer.Allow, request).as(Right(()))
+
+      case SshAnswer.AllowAlways =>
+        askCopyRule(approval, dialog, request).flatMap(_.traverse(rule => keep(approval.saved, rule, scp).void))
+    }
+
+  /** Whether `request` goes through: a rule, else the user. Never without one of them. */
+  def decideCopy(copy: ScpCopy, session: Option[os.Path], request: ScpRequest): IO[Either[Message, Unit]] =
+    def byRules(all: Vector[ScpRule]): Option[Either[Message, Unit]] =
+      ScpRule.decide(all, request).map {
+        case RuleAnswer.Deny => Left(msg"$scp: a rule of programs.agent-sandbox.approvals.scp denies this copy.")
+
+        case RuleAnswer.Allow => Right(())
+      }
+    val off = Left(msg"$scp: no rule allows this copy, and the dialog is off (programs.agent-sandbox.approvals.ssh.enable).")
+    ruledOrAsked(copy.approval, rules(copy.approval, session, ScpRule.readFile), byRules, off, os.rel / "scp-approve.lock")(
+      answeredCopy(copy.approval, _, session, request)
+    )
+
+  /** The request of agent-scp-ssh in `line`, for a host of scp of the session. */
+  def parseCopy(line: Option[OutputLine], hosts: Vector[SshDestination]): Either[Message, ScpRequest] =
+    line
+      .toRight(msg"$scp: the request is not one line, or it is too long.")
+      .flatMap(l =>
+        Either
+          .catchNonFatal(upickle.default.read[ScpRequest](l.unwrap))
+          .leftMap(e => msg"$scp: the request is not JSON of agent-scp-ssh: ${String.valueOf(e.getMessage)}.")
+      )
+      .flatMap(r =>
+        Either.cond(hosts.contains(r.host), r, msg"$scp: ${r.host} is not a host of scp of this session (the hosts: ${hosts.mkString(", ")}).")
+      )
+
+  /** The SFTP server of `host` as the ends of the proxy, with this program's input and
+    * output as the client.
+    */
+  def sftpEnds(copy: ScpCopy, host: SshDestination): Resource[IO, ProxyEnds] =
+    Proc
+      .running(
+        os.proc(RemoteSsh.sftpWords(copy.ssh, host).map(_.unwrap)),
+        os.root,
+        stdin = os.Pipe,
+        stdout = os.Pipe,
+        // ssh's messages would go to the terminal of the agent.
+        stderr = os.PathRedirect(os.Path("/dev/null"))
+      )
+      .map { server =>
+        val clientOut = java.io.FileOutputStream(java.io.FileDescriptor.out)
+        def write(out: java.io.OutputStream)(bytes: ByteVector): IO[Unit] = IO.blocking {
+          out.write(bytes.toArray)
+          out.flush()
+        }
+        val closeServer = IO.blocking(server.stdin.close()).attempt.void
+        val closeClient = IO.blocking(clientOut.close()).attempt.void
+        ProxyEnds(
+          clientIn = fs2.io.readInputStream(IO(java.io.FileInputStream(java.io.FileDescriptor.in)), SftpProxy.chunk, closeAfterUse = false),
+          clientOut = write(clientOut),
+          closeClient = closeClient,
+          serverIn = write(server.stdin),
+          closeServer = closeServer,
+          serverOut = fs2.io.readInputStream(IO(server.stdout.wrapped), SftpProxy.chunk, closeAfterUse = false),
+          endAll = closeClient >> closeServer >> IO.blocking(if server.isAlive() then server.destroy())
+        )
+      }
+
+  /** One copy with scp: see the header of this file. */
+  def copyProgram(copy: ScpCopy): ScriptT[ExitCode] = async[ScriptT] {
+    val line = StreamHandoff.request(Bytes(requestLimit.toLong)).liftToScript.await
+    val hosts = RemoteSsh.scpFromEnv.liftToScript.await
+    val session = sessionFile(SandboxEnvVar.ScpSessionRules).liftToScript.await
+    val request = hosts.flatMap(parseCopy(line, _))
+    val allowed = request.flatTraverse(r => decideCopy(copy, session, r).map(_.as(r))).liftToScript.await
+    allowed match
+      case Left(why) =>
+        StreamHandoff.refuse(why).liftToScript.await
+        ExitCode.Error
+
+      case Right(r) =>
+        StreamHandoff.accept.liftToScript.await
+        // The client already got `OK`: a stop is the end of its stream. The reason would
+        // go to the terminal of the agent.
+        sftpEnds(copy, r.host).use(SftpProxy.run(ScpPlan.of(r), _)).liftToScript.await match
+          case Right(()) => ExitCode.Success
+
+          case Left(_) => ExitCode.Error
+  }
+
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val config = Service.parseUserConfig[Config](command, cliArgs).await
-    val bytes = IO.blocking(System.in.readNBytes(requestLimit + 1)).liftToScript.await
-    val answer = (parseRequest(bytes), config.remote) match
-      case (Left(reason), _) => Answer(refused, Stdout(""), Vector(reason))
+    config.scp match
+      case Some(copy) => copyProgram(copy).await
 
-      case (Right(request), Some(remote)) => remoteAnswer(config, remote, request).liftToScript.await
+      case None =>
+        val bytes = IO.blocking(System.in.readNBytes(requestLimit + 1)).liftToScript.await
+        val answer = (parseRequest(bytes), config.remote) match
+          case (Left(reason), _) => Answer(refused, Stdout(""), Vector(reason))
 
-      case (Right(request), None) => local(config, request).liftToScript.await
-    Output.plain.print(render(answer)).liftToScript.await
-    ExitCode.Success
+          case (Right(request), Some(remote)) => remoteAnswer(config, remote, request).liftToScript.await
+
+          case (Right(request), None) => local(config, request).liftToScript.await
+        Output.plain.print(render(answer)).liftToScript.await
+        ExitCode.Success
   }

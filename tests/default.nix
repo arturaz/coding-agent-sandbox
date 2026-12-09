@@ -48,6 +48,25 @@ let
         ];
       };
 
+      approvals.scp.rules.claude = {
+        "web.example.com".allow = [
+          {
+            direction = "download";
+            recursive = true;
+            local = "/home/me/project/**";
+            remote = "/var/log/nginx";
+          }
+        ];
+
+        "*".deny = [
+          {
+            direction = "upload";
+            local = "/**";
+            remote = "~/.ssh/**";
+          }
+        ];
+      };
+
       modes.deploy = {
         use = "a deploy of the team's service.";
         domains."registry.example.com" = access.readOnly;
@@ -195,6 +214,76 @@ let
           "echo"
           "a\nb"
         ]
+      ];
+    };
+
+    "an scp approval rule for an agent that does not exist" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.not-an-agent."*".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "~/x";
+        }
+      ];
+    };
+
+    "an scp approval rule for a host that is not a host" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."-oProxyCommand=x".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "~/x";
+        }
+      ];
+    };
+
+    "an scp approval rule with a relative local path" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."*".allow = [
+        {
+          direction = "download";
+          local = "project/**";
+          remote = "~/x";
+        }
+      ];
+    };
+
+    "an scp approval rule with a .. part" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."*".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "~/x/../.ssh";
+        }
+      ];
+    };
+
+    "an scp approval rule with ** in a part" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."*".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "/var/log**";
+        }
+      ];
+    };
+
+    "an scp approval rule with another glob character" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."*".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "/var/log/?";
+        }
+      ];
+    };
+
+    "an scp approval rule with a remote path of another user" = withAllAgents {
+      programs.agent-sandbox.approvals.scp.rules.claude."*".allow = [
+        {
+          direction = "download";
+          local = "/home/me/**";
+          remote = "~root/x";
+        }
       ];
     };
 

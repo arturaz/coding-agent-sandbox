@@ -18,8 +18,8 @@
 # on Linux or `pmset sleepnow` on macOS (`programs.agent-sandbox.withSuspend`). A mode with `ssh` hosts (modes.nix) gets
 # `ssh <host> <command>` (`programs.agent-sandbox.sshCommands`): this command changes
 # the host, thus such a mode has a higher danger. A session with the flags
-# `--ssh-linux <host>` or `--ssh-macos <host>` gets `ssh <host> <command>` with
-# only the commands of `linuxRules` or `darwinRules` without a question
+# `--ssh-linux <host>` or `--ssh-macos <host>` gets `ssh <host> <command>` with only
+# the commands of `linuxRules` or `darwinRules` without a question
 # (`programs.agent-sandbox.remoteSystemCommands`). See docs/agent-sandbox.md.
 {
   config,

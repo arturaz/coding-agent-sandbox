@@ -770,10 +770,11 @@ of its mode with `+` and each added flag, for example `sandbox+open` (in
 `AGENT_SANDBOX_MODE`). The name of its sandbox has `_` in place of `+`
 (`claude-sandbox_open`, also in nono's audit and in the prompt of `agent-shell`). A
 flag that the mode has already changes nothing: `claude-mode home --offline` is the
-home mode. `--ro`, `--rw`, `--ssh-linux` and `--ssh-macos` are not flags of a
-mode: they add a directory or a host to one session (see
-[Approve a directory](#approve-a-directory) and
-[Read-only ssh to any host](#read-only-ssh-to-any-host)). No flag of your settings can
+home mode. `--ro`, `--rw`, `--ssh-linux`, `--ssh-macos` and `--scp` are not flags
+of a mode: they add a directory or a host to one session (see
+[Approve a directory](#approve-a-directory),
+[ssh to any host](#ssh-to-any-host) and
+[scp to and from any host](#scp-to-and-from-any-host)). No flag of your settings can
 have their names.
 
 The rules between the options (`rules` in `nix/module/modes.nix`, see
@@ -886,7 +887,7 @@ restrict ssh-ed25519 AAAA... agent-sandbox-deploy-web
 
 To stop the access, remove the key's line on the host.
 
-### Read-only ssh to any host
+### ssh to any host
 
 For work on another machine (a server that fails, a full disk there), start a
 session with `--ssh-linux <host>` or `--ssh-macos <host>` (repeat the flag for
@@ -970,6 +971,76 @@ programs.agent-sandbox.approvals.ssh.rules.claude-work = {
 Each rule is a list of words: the command (a name, not a wildcard), then its
 arguments. A deny rule wins over an allow rule and over a read-only command.
 `agent-approvals` prints the saved rules as Nix for this option.
+
+### scp to and from any host
+
+To copy files between the sandbox and another machine, start a session with
+`--scp <host>` (repeat the flag for more hosts). `--ssh-linux <host>` and
+`--ssh-macos <host>` also give scp to their host. As with ssh, it needs no change on
+the host, and the flags do not work in the home mode, with `--offline` or without the
+sandbox.
+
+In the session, the agent runs `scp [-r] [-p] <source> <target>`. One of the two is a
+local path, and the other is `<host>:<path>` of a host of the session. `-r` copies a
+directory, and `-p` keeps the times and the mode of the files. Other options, a copy
+from a host to a host and a copy between two local paths fail. A remote path is `~`,
+a path in the home of your user on the host, or an absolute path. It has no glob
+character, no `..` part and no `~<user>`.
+
+The `scp` in the sandbox (`scala/mains/AgentScp.scala`) runs OpenSSH's scp with SFTP
+in the sandbox. Thus scp reads and writes the local files in the sandbox, and the
+sandbox decides which local files it can read and write. No file goes into a temporary
+directory. scp's connection to the host goes through a socket to `agent-host-command`
+outside the sandbox (`scp` in `scala/mains/AgentHostCommand.scala`), which decides:
+
+1. A deny rule (`programs.agent-sandbox.approvals.scp.rules`) refuses the copy.
+2. An allow rule allows the copy.
+3. Else the dialog of ssh asks you (`programs.agent-sandbox.approvals.ssh.enable`).
+   Without the dialog, the copy fails.
+
+After that, `agent-host-command` starts the SFTP server of the host
+(`ssh -s <host> sftp`, with the options of ssh above), and examines each packet
+between scp and the server (`scala/lib/SftpFilter.scala`). It lets through only the
+packets of this copy:
+
+- The server resolves the remote path first (`REALPATH`), and the filter resolves
+  each path of a request in the same way. Thus a link on the host cannot point the
+  copy at another file. A path with a `..` part fails.
+- A download only reads: it opens files to read them, and with `-r` it reads the
+  directories in the remote path.
+- An upload only writes the file with the local name (into a directory) or the remote
+  path itself. With `-r` it also makes directories in it. With `-p` it sets the mode
+  and the times of the files that it wrote.
+- Removal, rename, links, `SETSTAT` and the extensions of the server always fail.
+
+Before the start, the sandbox checks the SFTP server of each host. For a host of
+`--scp`, the start stops when the check fails. For a host of `--ssh-linux` or
+`--ssh-macos`, it shows a warning, and the session has no scp to that host.
+
+The dialog shows the direction, the host, `-r`, the local path and the remote path.
+It gives the six answers of ssh. For **Always allow**, the rule starts as the host,
+`upload` or `download`, `-r` (when the copy has it), the local path and the remote
+path. You can change a part of a path to `*` (any text in that part) or `**` (zero or
+more parts), and the host to `*`. A rule with `-r` also covers a copy without `-r`.
+The answers "always" go into a file of the agent and profile
+(`programs.agent-sandbox.approvals.scp.saved`). Rules in Nix have the same form:
+
+```nix
+programs.agent-sandbox.approvals.scp.rules.claude-work = {
+  "web.example.com".allow = [
+    {
+      direction = "download";
+      recursive = true;
+      local = "/home/me/project/**";
+      remote = "/var/log/nginx";
+    }
+  ];
+  "*".deny = [ { direction = "upload"; local = "/**"; remote = "/etc/**"; } ];
+};
+```
+
+An upload can change the files of your user on the host, and a download brings data
+from the host into the sandbox. Thus allow only a copy that you know.
 
 ## Without the sandbox
 

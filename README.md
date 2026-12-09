@@ -85,7 +85,10 @@ With `--ssh-linux <host>` or `--ssh-macos <host>` (to `<agent>-mode` or
 settings and keys, and with no change on the host. The read-only commands of the host's
 system (`systemctl status`, `df`, `ps`, ...) run without a question. A dialog asks you
 about the other commands. `agent-approvals` also prints these saved rules as Nix
-(`programs.agent-sandbox.approvals.ssh.rules`).
+(`programs.agent-sandbox.approvals.ssh.rules`). With `--scp <host>`, and also with
+`--ssh-linux` and `--ssh-macos`, the agent copies files with `scp` to and from that
+host. A dialog asks you about each copy, unless a rule
+(`programs.agent-sandbox.approvals.scp.rules`) decides it.
 
 With `programs.agent-sandbox.clipboardImages = true`, you can paste images (for
 example, screenshots) into Claude Code, on Linux with Wayland and on macOS. The agent
