@@ -1616,7 +1616,7 @@ let
 
   sharedMcpServerSettings = lib.mapAttrs (name: server: {
     daemon = lib.getExe (sharedMcpDaemon name server);
-    inherit (server) endpoint transport readyTimeout;
+    inherit (server) endpoint readyTimeout;
   }) cfg.sharedMcp;
 
   # Host-side supervisor for shared MCP servers, run by socat on `sockets.sharedMcp`.
@@ -1641,7 +1641,6 @@ let
       stateDir = "${state}/shared-mcp";
       socket = sockets.sharedMcp;
       socat = lib.getExe pkgs.socat;
-      mcpProxy = lib.getExe cfg.mcpProxyPackage;
       servers = sharedMcpServerSettings;
     };
   };

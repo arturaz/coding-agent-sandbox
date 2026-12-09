@@ -13,7 +13,7 @@
 //> using nativeVersion 0.5.13
 // Debug mode, also for the Nix build: the build is faster, mostly because clang does
 // not optimize. The program starts other programs and waits for them, and socat and
-// mcp-proxy relay the data. Thus a slower binary does not make a difference to the
+// the MCP bridge (scala/lib/McpBridge.scala) relay the data. Thus a slower binary does not make a difference to the
 // user. The cost: a larger binary, in the store and in the binary cache.
 //> using nativeMode debug
 // `::` before the version: the library's Scala Native build.

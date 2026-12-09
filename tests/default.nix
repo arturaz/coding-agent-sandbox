@@ -1,8 +1,8 @@
 # The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
 # settings, the flags of the default modes and the parts of their settings, settings
 # that must fail, git over ssh through agent-git-ssh (git-ssh.nix), and on Linux a VM
-# that runs the sandbox (vm.nix) and one of nono's patch fallback-route.patch
-# (nono-fallback.nix).
+# that runs the sandbox (vm.nix), one for the Streamable HTTP MCP bridge
+# (mcp-bridge.nix), and one for nono's patch fallback-route.patch (nono-fallback.nix).
 {
   pkgs,
   home-manager,
@@ -352,6 +352,17 @@ let
         command = [ "true" ];
         endpoint = "no-slash";
       };
+    };
+
+    "a shared MCP server with removed transport" = withAllAgents {
+      programs.agent-sandbox.sharedMcp.demo = {
+        command = [ "true" ];
+        transport = "sse";
+      };
+    };
+
+    "the removed mcpProxyPackage option" = withAllAgents {
+      programs.agent-sandbox.mcpProxyPackage = pkgs.hello;
     };
 
     "no mode sandbox" = withAllAgents {
@@ -725,5 +736,10 @@ in
   nono-fallback = import ./nono-fallback.nix {
     inherit pkgs;
     inherit (self.packages.${system}) nono;
+  };
+
+  mcp-bridge = import ./mcp-bridge.nix {
+    inherit pkgs mkAgentSandbox;
+    inherit (self.lib) allAgents;
   };
 }

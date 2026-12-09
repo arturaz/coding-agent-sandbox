@@ -565,9 +565,9 @@ Some MCP servers (such as language servers) keep a workspace database or index. 
 two coding agents run in the same project, each agent starts its own copy of the
 server. Those copies lock each other's files and duplicate memory.
 
-`programs.agent-sandbox.sharedMcp.<name>` (`nix/module/shared-mcp.nix`) runs one HTTP
-MCP server for each project, in a peer sandbox of its own. All agents in that project
-share it through `agent-mcp <name>`:
+`programs.agent-sandbox.sharedMcp.<name>` (`nix/module/shared-mcp.nix`) runs one
+Streamable HTTP MCP server for each project, in a peer sandbox of its own. All agents
+in that project share it through `agent-mcp <name>`:
 
 - **Peer sandbox:** The server runs inside `agent-sandbox`, with the project
   read-write and the listed network domains (`programs.agent-sandbox.domains` plus the
@@ -581,8 +581,8 @@ share it through `agent-mcp <name>`:
   port in `AGENT_MCP_PORT`, with the project path in `AGENT_MCP_WORKSPACE`. `socat`
   exposes it on a Unix socket per workspace under `programs.agent-sandbox.stateDir`.
   Inside each agent's sandbox, `agent-mcp` forwards an ephemeral loopback port to that
-  socket and runs `mcp-proxy` (`programs.agent-sandbox.mcpProxyPackage`) for stdio to
-  HTTP translation.
+  socket and bridges stdio to Streamable HTTP itself (`scala/lib/McpBridge.scala`).
+  `proxy.log` in the server's state directory holds the bridge's log lines.
 - **Outside the sandbox:** In an `externallySandboxed` profile or the `unsandboxed`
   mode, `agent-mcp <name>` connects to the same peer sandboxed server directly.
 

@@ -148,23 +148,6 @@ object Files:
     else os.write.append(file, text)
   }
 
-  /** A process output that appends each line to `file` (with `pid` in brackets) and
-    * writes it to stderr.
-    */
-  def teeStderr(file: os.Path, pid: Pid): Resource[IO, os.ProcessOutput] =
-    Resource
-      .fromAutoCloseable(IO.blocking {
-        os.makeDir.all(file / os.up, perms = "rwx------")
-        java.io.FileOutputStream(file.toIO, true)
-      })
-      .map { out =>
-        os.ProcessOutput.Readlines { line =>
-          out.write(show"[$pid] $line\n".getBytes("UTF-8"))
-          out.flush()
-          System.err.println(line)
-        }
-      }
-
   /** Resolves every symbolic link in `path` (`realpath`). Returns `None` when `path` does
     * not exist or resolution fails.
     */

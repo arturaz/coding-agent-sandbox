@@ -1,10 +1,9 @@
-# Shared MCP servers (`programs.agent-sandbox.sharedMcp`): one sandboxed HTTP MCP server
-# per workspace, shared by all agents in that workspace through `agent-mcp` and
-# `mcp-proxy`. See docs/agent-sandbox.md.
+# Shared MCP servers (`programs.agent-sandbox.sharedMcp`): one sandboxed Streamable
+# HTTP MCP server per workspace, shared by all agents in that workspace through
+# `agent-mcp`. See docs/agent-sandbox.md.
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 let
@@ -16,13 +15,13 @@ in
 {
   options.programs.agent-sandbox = {
     mcpProxyPackage = lib.mkOption {
-      type = types.package;
-      default = pkgs.mcp-proxy;
-      defaultText = lib.literalExpression "pkgs.mcp-proxy";
+      type = types.nullOr types.package;
+      default = null;
+      visible = false;
+      internal = true;
 
       description = ''
-        The `mcp-proxy` package that bridges stdio MCP clients to each shared HTTP MCP
-        server (`agent-mcp`).
+        Removed. `agent-mcp` bridges stdio to Streamable HTTP itself.
       '';
     };
 
@@ -30,11 +29,11 @@ in
       default = { };
 
       description = ''
-        Shared HTTP MCP servers, by name. Each server runs in its own peer sandbox for
-        each workspace, with the project read-write and the listed network domains (no
-        agent APIs). Agents connect to it with `agent-mcp <name>` in their MCP settings.
-        The server starts on the first connection and stops when the last connection
-        closes.
+        Shared Streamable HTTP MCP servers, by name. Each server runs in its own peer
+        sandbox for each workspace, with the project read-write and the listed network
+        domains (no agent APIs). Agents connect to it with `agent-mcp <name>` in their
+        MCP settings. The server starts on the first connection and stops when the last
+        connection closes.
       '';
 
       type = types.attrsOf (
@@ -61,15 +60,19 @@ in
             };
 
             transport = lib.mkOption {
-              type = types.enum [
-                "streamablehttp"
-                "sse"
-              ];
+              type = types.nullOr (
+                types.enum [
+                  "streamablehttp"
+                  "sse"
+                ]
+              );
 
-              default = "streamablehttp";
+              default = null;
+              visible = false;
+              internal = true;
 
               description = ''
-                The HTTP transport of the server, passed to `mcp-proxy --transport`.
+                Removed. `agent-mcp` speaks Streamable HTTP only.
               '';
             };
 
@@ -108,8 +111,23 @@ in
     };
   };
 
-  config.programs.agent-sandbox.assertions = map (name: {
-    assertion = builtins.match "[a-z0-9][a-z0-9_-]*" name != null;
-    message = "programs.agent-sandbox.sharedMcp: ${name} is not a server name (lowercase letters, digits, '-' and '_').";
-  }) (lib.attrNames cfg.sharedMcp);
+  config.programs.agent-sandbox.assertions = [
+    {
+      assertion = cfg.mcpProxyPackage == null;
+      message = "programs.agent-sandbox.mcpProxyPackage was removed: agent-mcp bridges stdio to Streamable HTTP itself.";
+    }
+  ]
+  ++ lib.concatLists (
+    lib.mapAttrsToList (name: server: [
+      {
+        assertion = builtins.match "[a-z0-9][a-z0-9_-]*" name != null;
+        message = "programs.agent-sandbox.sharedMcp: ${name} is not a server name (lowercase letters, digits, '-' and '_').";
+      }
+
+      {
+        assertion = server.transport == null;
+        message = "programs.agent-sandbox.sharedMcp.${name}.transport was removed: agent-mcp speaks Streamable HTTP only.";
+      }
+    ]) cfg.sharedMcp
+  );
 }

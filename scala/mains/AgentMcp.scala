@@ -10,7 +10,7 @@
 //   `.codex/config.toml`, `.agents/mcp_config.json`), both inside `agent-sandbox` (via
 //   `$AGENT_SANDBOX_SOCKETS/shared-mcp.sock`) and outside it (`claude-work`,
 //   `unsandboxed`). Holds a lease, forwards an ephemeral loopback port to the daemon,
-//   and runs `mcp-proxy` for stdio <-> HTTP translation.
+//   and bridges stdio to the server's Streamable HTTP (scala/lib/McpBridge.scala).
 // See docs/agent-sandbox.md.
 package agentsandbox.mcp
 
@@ -19,6 +19,7 @@ import cats.syntax.all.*
 import _root_.cps.*
 import _root_.cps.monads.catsEffect.given
 import com.monovore.decline.{Command, Opts}
+import org.http4s.Uri
 import scala.concurrent.duration.*
 import scala.scalanative.posix.unistd
 import agentsandbox.lib.*
@@ -32,37 +33,18 @@ type McpServerName = McpServerName.Type
 object McpEndpoint extends TextNewtype
 type McpEndpoint = McpEndpoint.Type
 
-/** The HTTP transport passed to `mcp-proxy --transport`. */
-enum McpTransport:
-  case StreamableHttp
-  case Sse
-
-  def cliValue: String = this match
-    case StreamableHttp => "streamablehttp"
-    case Sse            => "sse"
-
-object McpTransport:
-  given upickle.default.Reader[McpTransport] = upickle.default.reader[String].map {
-    case "streamablehttp" => StreamableHttp
-    case "sse"            => Sse
-    case other            => throw upickle.core.Abort(show"unknown MCP transport: $other")
-  }
-
 /** The settings for one shared MCP server.
   *
   * @param daemon
   *   The peer sandbox wrapper that runs the HTTP MCP server and exposes `daemon.sock`.
   * @param endpoint
   *   The HTTP path on the server (e.g. `/mcp`).
-  * @param transport
-  *   The HTTP transport (`streamablehttp` or `sse`).
   * @param readyTimeout
   *   How long to wait for `daemon.sock` to accept connections after starting `daemon`.
   */
 final case class ServerSpec(
     daemon: os.Path,
     endpoint: McpEndpoint,
-    transport: McpTransport,
     readyTimeout: Seconds
 ) derives upickle.default.Reader
 
@@ -82,7 +64,6 @@ final case class ClientConfig(
     stateDir: os.Path,
     socket: os.RelPath,
     socat: os.Path,
-    mcpProxy: os.Path,
     servers: Map[McpServerName, ServerSpec]
 ) derives upickle.default.Reader
 
@@ -355,20 +336,12 @@ object Main:
       }
     loop(attempts)
 
-  private def runProxy(config: ClientConfig, spec: ServerSpec, localPort: Port, logFile: os.Path): IO[ExitStatus] =
+  /** The MCP endpoint of the server through the relay on `localPort`. */
+  private def endpointUri(spec: ServerSpec, localPort: Port): Either[Message, Uri] =
     val url = show"http://127.0.0.1:${localPort.value}${spec.endpoint.unwrap}"
-    val pid = Pid(unistd.getpid())
-    Files.append(logFile, show"[$pid] starting mcp-proxy ($url)\n") >>
-      Files
-        .teeStderr(logFile, pid)
-        .use { stderr =>
-          Proc.status(
-            os.proc(config.mcpProxy, "--debug", "--transport", spec.transport.cliValue, url),
-            os.pwd,
-            stderr = stderr
-          )
-        }
-        .flatTap(status => Files.append(logFile, show"[$pid] mcp-proxy exited with $status\n"))
+    Uri.fromString(url).leftMap(e => msg"$url is not a URL: ${e.message}.")
+
+  private def runProxy(endpoint: Uri, logFile: os.Path): IO[Unit] = McpBridge.run(endpoint, logFile)
 
   def program(cliArgs: CliArgs): ScriptT[ExitCode] = async[ScriptT] {
     val Configured(file, action) = Service.parse(command, cliArgs).await
@@ -409,11 +382,12 @@ object Main:
           .toRight(msg"no free loopback port for agent-mcp.")
           .orFail
           .await
+        val endpoint = endpointUri(spec, localPort).orFail.await
         val cwd = IO(os.pwd).liftToScript.await
         val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
         val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
         val socketsDirOpt = UnixSocket.sandboxSockets.liftToScript.await
-        val status = socketsDirOpt match
+        socketsDirOpt match
           case Some(socketsDir) =>
             val hostSocket = socketsDir / config.socket
             val self = IO(sys.env.get("SCRIPTS_COMMAND").filter(_.nonEmpty))
@@ -440,7 +414,7 @@ object Main:
               )
             yield ()
             relay
-              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort, paths.proxyLog))
+              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(endpoint, paths.proxyLog))
               .attempt
               .liftToScript
               .await
@@ -467,12 +441,12 @@ object Main:
               )
             yield ()
             relay
-              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(config, spec, localPort, paths.proxyLog))
+              .use(_ => waitForLoopback(localPort, Seconds(5)) >> runProxy(endpoint, paths.proxyLog))
               .attempt
               .liftToScript
               .await
               .leftMap(e => msg"${Option(e.getMessage).getOrElse(e.toString)}")
               .orFail
               .await
-        status.toExitCode
+        ExitCode.Success
   }
