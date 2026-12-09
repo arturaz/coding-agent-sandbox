@@ -101,6 +101,7 @@ in
 
         receiver = scriptsCommand {
           name = "agent-git-ssh-host";
+          completions = false;
 
           settings = {
             repos = cfg.gitReadOnlyRepos;

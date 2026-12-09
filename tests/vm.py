@@ -1013,7 +1013,7 @@ with subtest("interactive sessions print a copy-pasteable resume command"):
     # status-line.sh records session_id / conversation_id into AGENT_SANDBOX_SESSION_FILE without overwriting with empty.
     status_line_bin = machine.succeed(
         """
-        cfg=$(grep -o '/nix/store/[^ ]*-claude\\.json' "$(command -v claude)")
+        cfg=$(grep -o '/nix/store/[^ ]*/claude\\.json' "$(command -v claude)")
         run=$(grep -o '/nix/store/[^" ]*-claude-run/bin/claude-run' "$cfg")
         claude_bin=$(grep -o '/nix/store/[^" ]*-claude/bin/claude' "$run")
         settings=$(grep -o '/nix/store/[^" ]*-claude-settings\\.json' "$claude_bin")

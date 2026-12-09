@@ -427,6 +427,9 @@ let
     name = "scp";
     subcommand = "agent-scp";
 
+    # Only its `bin` goes into the sandbox, thus no shell loads a completion.
+    completions = false;
+
     settings = {
       scp = "${cfg.sshPackage}/bin/scp";
       ssh = lib.getExe scpSsh;
@@ -541,6 +544,7 @@ let
   # socat runs it for each connection on `sockets.worker`.
   workerHost = scriptsCommand {
     name = "agent-worker-host";
+    completions = false;
 
     settings = {
       # Outside the agents' home: the boss cannot read or change the runs.
@@ -1017,6 +1021,7 @@ let
         receiver = lib.getExe (scriptsCommand {
           name = "${name}-open-url";
           subcommand = "agent-open-url";
+          completions = false;
           settings = {
             pages = loginPages;
             browser = if isDarwin then "MacOpen" else "XdgOpen";
@@ -1042,6 +1047,7 @@ let
             receiver = lib.getExe (scriptsCommand {
               name = "${name}-approve";
               subcommand = "agent-approve";
+              completions = false;
 
               settings = {
                 inherit name;
@@ -1079,6 +1085,7 @@ let
             receiver = lib.getExe (scriptsCommand {
               name = "${name}-dir-approve";
               subcommand = "agent-dir-approve";
+              completions = false;
 
               settings = {
                 inherit name;
@@ -1108,6 +1115,7 @@ let
             receiver = lib.getExe (scriptsCommand {
               name = "${name}-host-command";
               subcommand = "agent-host-command";
+              completions = false;
 
               settings = hostCommandSettings // {
                 commands = hostCommands;
@@ -1145,6 +1153,7 @@ let
             receiver = lib.getExe (scriptsCommand {
               name = "${name}-remote-command";
               subcommand = "agent-host-command";
+              completions = false;
 
               settings = hostCommandSettings // {
                 commands = { };
@@ -1174,6 +1183,7 @@ let
               receiver = lib.getExe (scriptsCommand {
                 name = "${name}-scp";
                 subcommand = "agent-host-command";
+                completions = false;
 
                 settings = hostCommandSettings // {
                   commands = { };
@@ -1767,6 +1777,7 @@ let
   sharedMcpHost = scriptsCommand {
     name = "agent-mcp-host";
     subcommand = "agent-mcp-host";
+    completions = false;
 
     settings = {
       stateDir = "${state}/shared-mcp";
