@@ -47,6 +47,18 @@ let
         agent) already contains it. The profile's commands then start the agent
         from its unsandboxed install
       '';
+
+      instructions = lib.mkOption {
+        type = types.lines;
+        default = "";
+
+        description = ''
+          Text that the agent adds to its system prompt each time this profile
+          starts (the agent's `systemPromptFlag`), for example the rules of the
+          outside sandbox. A worker of the profile gets it too. Only with
+          `externallySandboxed`. Empty: none.
+        '';
+      };
     };
   };
 
@@ -86,6 +98,11 @@ let
         type = types.bool;
         description = "Whether an outside sandbox contains this instance, so its commands skip agent-sandbox.";
       };
+
+      instructions = lib.mkOption {
+        type = types.str;
+        description = "The text for the agent's system prompt (the profile's `instructions`). Empty: none.";
+      };
     };
   };
 
@@ -115,6 +132,7 @@ let
           unsandboxedEnv = { };
           isDefault = true;
           externallySandboxed = false;
+          instructions = "";
         };
       }
     else
@@ -129,7 +147,7 @@ let
           projectStore = "${cfg.profilesDir}/${instanceName}/projects";
           unsandboxedEnv = unsandboxedEnvFor agent profile;
           isDefault = prof.default;
-          inherit (prof) externallySandboxed;
+          inherit (prof) externallySandboxed instructions;
         }
       ) agentProfiles;
 
@@ -170,6 +188,13 @@ let
         ++
           lib.optional (prof.externallySandboxed && !cfg.allowUnsandboxed)
             "${at}.${profile}.externallySandboxed: set programs.agent-sandbox.allowUnsandboxed = true to use externallySandboxed."
+        # agent-sandbox's own commands (agent-mode) do not give the text to the agent.
+        ++
+          lib.optional (prof.instructions != "" && !prof.externallySandboxed)
+            "${at}.${profile}.instructions: only a profile with externallySandboxed = true can have instructions."
+        ++
+          lib.optional (prof.instructions != "" && knownAgent && cfg.agents.${agent}.systemPromptFlag == null)
+            "${at}.${profile}.instructions: ${agent} has no flag for its system prompt (programs.agent-sandbox.agents.${agent}.systemPromptFlag is null)."
       ) agentProfiles
     )
     ++ lib.optionals (agentProfiles != { } && lib.length defaults != 1) [

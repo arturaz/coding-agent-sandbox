@@ -77,6 +77,9 @@ in
         allowedTools = "--allowedTools";
       };
 
+      # Also in print mode, thus a worker of the profile gets the instructions too.
+      systemPromptFlag = "--append-system-prompt";
+
       unsandboxedConfigEnv = {
         var = "CLAUDE_CONFIG_DIR";
         dirPrefix = ".claude";

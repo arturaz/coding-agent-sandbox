@@ -57,6 +57,9 @@ enum Confirmation derives upickle.default.Reader:
   *   contains the agent (`External`).
   * @param resume
   *   How to print a resume command after interactive exit. None: do not print one.
+  * @param args
+  *   The arguments before the user's arguments (for example, a profile's `instructions`
+  *   after the agent's `systemPromptFlag`). Empty: none.
   */
 final case class Config(
     name: CommandName,
@@ -64,7 +67,8 @@ final case class Config(
     env: Env,
     settingsFiles: Vector[SettingsFile],
     confirmation: Confirmation,
-    resume: Option[ResumeSpec]
+    resume: Option[ResumeSpec],
+    args: Vector[CliWord]
 ) derives upickle.default.Reader
 
 object Main:
@@ -169,7 +173,7 @@ object Main:
           .await
         resolvedPathEnv(config.env).liftToScript.await
 
-    val commandWords = Vector(config.program.toString) ++ args.unwrap
+    val commandWords = Vector(config.program.toString) ++ config.args.map(_.unwrap) ++ args.unwrap
     (config.resume, interactive) match
       case (Some(resumeSpec), true) =>
         SessionResume.tempSessionFile

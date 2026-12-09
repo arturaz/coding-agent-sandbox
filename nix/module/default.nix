@@ -379,6 +379,17 @@ in
                 allowedTools = flagOption "the tools that it uses without a question (`--allowedTools`), with the patterns joined by commas";
               };
 
+            systemPromptFlag = lib.mkOption {
+              type = types.nullOr (types.strMatching "--?[A-Za-z0-9-]+");
+              default = null;
+
+              description = ''
+                The agent's flag that adds a text to its system prompt
+                (`--append-system-prompt`). A profile's `instructions` go after it.
+                Null: the agent has none, thus its profiles cannot set `instructions`.
+              '';
+            };
+
             unsandboxedConfigEnv = lib.mkOption {
               default = null;
 

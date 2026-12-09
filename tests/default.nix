@@ -512,6 +512,21 @@ let
       };
     };
 
+    "instructions on a profile that agent-sandbox contains" = withAllAgents {
+      programs.agent-sandbox.profiles.claude.work = {
+        default = true;
+        instructions = "Do not run nix.";
+      };
+    };
+
+    "instructions for an agent without systemPromptFlag" = withAllAgents {
+      programs.agent-sandbox.profiles.codex.work = {
+        default = true;
+        externallySandboxed = true;
+        instructions = "Do not run nix.";
+      };
+    };
+
     "a summarizer that is not an agent or a profile" = withAllAgents {
       programs.agent-sandbox.summarize.order = [ { agent = "not-an-agent"; } ];
     };

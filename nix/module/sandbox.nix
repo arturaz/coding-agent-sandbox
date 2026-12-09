@@ -1436,6 +1436,7 @@ let
       unsandboxedEnv ? { },
       confirmation ? "Ask",
       profile ? null,
+      args ? [ ],
     }:
     assert lib.elem confirmation [
       "Ask"
@@ -1448,7 +1449,7 @@ let
         passArgs = true;
 
         settings = {
-          inherit name confirmation;
+          inherit name confirmation args;
           program = lib.getExe spec.unsandboxed;
 
           env =
@@ -1559,6 +1560,12 @@ let
         commandName = name;
         inherit (inst) unsandboxedEnv profile;
         confirmation = "External";
+
+        # The profile's `instructions` (profiles.nix checks that the agent has the flag).
+        args = lib.optionals (inst.instructions != "") [
+          spec.systemPromptFlag
+          inst.instructions
+        ];
       }
     else
       sandboxedMode {

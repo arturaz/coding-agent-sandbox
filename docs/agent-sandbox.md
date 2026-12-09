@@ -1392,6 +1392,14 @@ does not use the sandbox's home. Thus a summarizer entry for it has no mode. Thi
 requires an agent with an `unsandboxed` program and
 `programs.agent-sandbox.allowUnsandboxed = true`.
 
+Set `instructions` on such a profile to give the agent the rules of the outside
+sandbox at each start, for example the commands that the outside sandbox refuses. The
+command gives the text to the agent with the agent's `systemPromptFlag` (Claude Code:
+`--append-system-prompt`), before your own arguments. A worker of the profile (see
+[Workers](#workers)) gets it too, because it starts through the same command. Thus a
+worker's `promptPreamble` holds only what a worker does more. The evaluation fails when
+the profile is not `externallySandboxed`, or when its agent has no `systemPromptFlag`.
+
 ## Summaries
 
 `agent-summarize <prompt>` (`nix/module/summarize.nix`) gives the text on its input
