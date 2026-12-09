@@ -31,6 +31,8 @@
 #   read-only (`programs.agent-sandbox.gitReadOnlyRepos`).
 # - summarize.nix: `agent-summarize`, which asks the agents in a set order for a
 #   summary of a text.
+# - instance-entry.nix: an entry that names an agent, a profile and a mode
+#   (summarize.nix).
 # - lib.nix: the access to a domain (all requests, or only some).
 # - home-paths.nix: the paths of the user's home (`~/...`) in the settings.
 # - sandbox-settings.nix: what all agents get (paths, environment, network domains).

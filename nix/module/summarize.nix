@@ -29,72 +29,16 @@ let
     _: i: cfg.agents.${i.agent}.summarizeArgs != null
   ) cfg.agentInstances;
 
+  entries = import ./instance-entry.nix { inherit lib cfg; };
+
   # An entry of `order`: an agent, one of its profiles, and one of the modes.
-  entry = types.submodule {
-    options = {
-      agent = lib.mkOption {
-        type = types.str;
-        description = "The agent's name in `programs.agent-sandbox.agents`.";
-      };
+  entry = types.submodule { inherit (entries) options; };
 
-      profile = lib.mkOption {
-        type = types.nullOr types.str;
-        default = null;
-
-        description = ''
-          The profile's name in `programs.agent-sandbox.profiles.<agent>`. Null: the
-          default profile, or the agent itself when it has no profiles.
-        '';
-      };
-
-      mode = lib.mkOption {
-        type = types.nullOr types.str;
-        default = null;
-
-        description = ''
-          The mode's name in `programs.agent-sandbox.modes`, or the name of a variant
-          of it with flags (`sandbox+open`, `modeFlags` in modes.nix). Null: the main
-          command of the agent or of the profile (the mode `sandbox`, or no
-          agent-sandbox on a profile with `externallySandboxed`). A profile with
-          `externallySandboxed` has no modes, thus its mode is null.
-        '';
-      };
-    };
+  errorsOf = entries.errorsOf {
+    at = "programs.agent-sandbox.summarize.order";
+    can = name: canSummarize ? ${name};
+    cannot = e: "cannot summarize (programs.agent-sandbox.agents.${e.agent}.summarizeArgs is null).";
   };
-
-  # The name of the instance that `e` names, or null when there is none.
-  instanceOf =
-    e:
-    let
-      matches = lib.filterAttrs (
-        _: i: i.agent == e.agent && (if e.profile == null then i.isDefault else i.profile == e.profile)
-      ) cfg.agentInstances;
-    in
-    if matches == { } then null else lib.head (lib.attrNames matches);
-
-  at = "programs.agent-sandbox.summarize.order";
-
-  errorsOf =
-    e:
-    let
-      name = instanceOf e;
-      what = "${e.agent}${lib.optionalString (e.profile != null) " (profile ${e.profile})"}";
-    in
-    if !(cfg.activeAgents ? ${e.agent}) then
-      [
-        "${at}: ${e.agent} is not an agent of programs.agent-sandbox.enabledAgents (${lib.concatStringsSep ", " (lib.attrNames cfg.activeAgents)})."
-      ]
-    else if name == null then
-      [ "${at}: ${what}: programs.agent-sandbox.profiles.${e.agent} has no such profile." ]
-    else
-      lib.optional (!(canSummarize ? ${name}))
-        "${at}: ${what} cannot summarize (programs.agent-sandbox.agents.${e.agent}.summarizeArgs is null)."
-      ++ lib.optional (
-        e.mode != null && cfg.modeFlags.variantError e.mode != null
-      ) "${at}: ${what}: ${e.mode}: ${cfg.modeFlags.variantError e.mode}"
-      ++
-        lib.optional (e.mode != null && cfg.agentInstances.${name}.externallySandboxed)
-          "${at}: ${what}: an outside sandbox contains it (externallySandboxed), thus it has no modes. Remove the mode.";
 
   command = scriptsCommand {
     name = "agent-summarize";
@@ -189,7 +133,7 @@ in
   config.programs.agent-sandbox.assertions = [
     {
       assertion = lib.allUnique cfg.summarize.order;
-      message = "${at}: an entry is in the list more than one time.";
+      message = "programs.agent-sandbox.summarize.order: an entry is in the list more than one time.";
     }
   ]
   ++ map (message: {
