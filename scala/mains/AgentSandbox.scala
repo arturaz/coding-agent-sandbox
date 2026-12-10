@@ -560,15 +560,45 @@ object WatchedLine extends TextNewtype:
     /** Whether the line is about a file in `dir`. */
     def isIn(dir: os.RelPath): Boolean = line.unwrap.startsWith(show"$dir/")
 
+    /** What the line is about. A line with `: sha256 ` is about the content of a file.
+      * Else a line with ` -> ` is about a link.
+      */
+    def kind: WatchedKind =
+      if line.unwrap.contains(": sha256 ") then WatchedKind.Content
+      else if line.unwrap.contains(" -> ") then WatchedKind.Link
+      else WatchedKind.Value
+
     /** The file that the line is about. The last `: sha256 ` ends the name of a file
       * with a hash (a hash has no `:`). Else the first ` -> ` ends the name of a link.
       */
     def file: os.RelPath =
       val text = line.unwrap
-      val hash = text.lastIndexOf(": sha256 ")
-      val link = text.indexOf(" -> ")
-      os.RelPath(if hash >= 0 then text.take(hash) else if link >= 0 then text.take(link) else text.takeWhile(_ != ':'))
+      os.RelPath(line.kind match
+        case WatchedKind.Content => text.take(text.lastIndexOf(": sha256 "))
+        case WatchedKind.Link    => text.take(text.indexOf(" -> "))
+        case WatchedKind.Value   => text.takeWhile(_ != ':'))
+
+    /** What the line says about its file: `sha256 <hash>`, the target of a link, or
+      * `<path> = <value>`.
+      */
+    def detail: PathText =
+      val text = line.unwrap
+      PathText(line.kind match
+        case WatchedKind.Content => text.drop(text.lastIndexOf(": sha256 ") + 2)
+        case WatchedKind.Link    => text.drop(text.indexOf(" -> ") + 4)
+        case WatchedKind.Value   => text.dropWhile(_ != ':').drop(2))
 type WatchedLine = WatchedLine.Type
+
+/** What a `WatchedLine` is about. */
+enum WatchedKind:
+  /** The SHA-256 of a file. */
+  case Content
+
+  /** The target of a link. */
+  case Link
+
+  /** A value of a JSON file. */
+  case Value
 
 /** How the sandbox installs and updates the agent (the agent's `install` in
   * nix/module/default.nix).
@@ -1632,9 +1662,27 @@ object Main:
       case choice => IO.pure(choice)
     }
 
+  /** The report of a change of `file`: a line with the file and what changed, then the
+    * line that went away (`before`) and the line that came (`after`). For a link, the
+    * end that the two targets share is on a line of its own.
+    */
+  def changedLines(file: os.RelPath, before: WatchedLine, after: WatchedLine): Vector[String] =
+    val old = before.detail.shortStoreHashes
+    val now = after.detail.shortStoreHashes
+    val (what, pair) = after.kind match
+      case WatchedKind.Content => ("the content changed", PathPair(old, now, None))
+      case WatchedKind.Link    => ("the link points to another file", PathPair.of(old, now))
+      case WatchedKind.Value   => ("a value changed", PathPair(old, now, None))
+    Vector(show"   ~ $file: $what", show"       before: ${pair.first}", show"       after:  ${pair.second}") ++
+      pair.sharedEnd.map(end => show"       …:      $end").toVector
+
+  /** `line` with only the first characters of each hash of the Nix store. */
+  def shortLine(line: WatchedLine): PathText = PathText(line.unwrap).shortStoreHashes
+
   /** Compares `watch` with its state at the last start. The first time, and when
-    * nothing changed, it only writes the state. Else it shows the lines that went
-    * away (`-`) and came (`+`), and on a terminal asks whether to start the agent. A
+    * nothing changed, it only writes the state. Else it shows what changed
+    * (`changedLines` for a file with one old and one new line, else the lines that went
+    * away (`-`) and came (`+`)), and on a terminal asks whether to start the agent. A
     * no stops it, and the next start asks again. Without a terminal (an editor), it
     * gives a warning, and the agent starts. The state stays as it was, thus the next
     * start on a terminal asks.
@@ -1668,8 +1716,18 @@ object Main:
         val gone = old.diff(current)
         val came = current.diff(old)
         val summarized = (line: WatchedLine) => watch.summarized.exists(s => line.isIn(s.path))
-        val listed = gone.filterNot(summarized).map(line => show"   - $line") ++
-          came.filterNot(summarized).map(line => show"   + $line")
+        val goneByFile = gone.filterNot(summarized).groupBy(_.file)
+        val cameByFile = came.filterNot(summarized).groupBy(_.file)
+
+        // A file with one line that went away and one that came: one change, before and
+        // after. Else each line, with `-` or `+`.
+        val listed = (goneByFile.keySet ++ cameByFile.keySet).toVector.sortBy(_.toString).flatMap { file =>
+          (goneByFile.getOrElse(file, Vector.empty), cameByFile.getOrElse(file, Vector.empty)) match
+            case (Vector(before), Vector(after)) => changedLines(file, before, after)
+
+            case (before, after) =>
+              before.map(line => show"   - ${shortLine(line)}") ++ after.map(line => show"   + ${shortLine(line)}")
+        }
 
         // For each summarized directory with changes: its message, then one line for
         // each file. A file that was in `old` and is still in `current` changed.

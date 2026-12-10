@@ -1157,8 +1157,12 @@ Before an agent starts, the sandbox compares the files of `agents.<name>.watched
 in `~/.claude.json`, the skills, subagents, commands and output styles, the
 marketplaces of the plugins, Codex's `config.toml`, and agy's settings (its title
 command and its permissions), MCP servers, hooks, skills, workflows and plugins. It compares the values of
-the JSON files, and the SHA-256 of each other file. If something changed, it shows
-each line that went away (`-`) and came (`+`), and asks whether to start the agent.
+the JSON files, the SHA-256 of each other file, and the target of each link. If
+something changed, it shows what changed, and asks whether to start the agent. For a
+file with one old line and one new line, it shows the file (`~`), what changed, and the
+two lines (`before`, `after`). For a link, the end that the two targets share is on a
+line of its own (`…`). For other files, it shows each line that went away (`-`) and came (`+`). Paths
+in the Nix store show only the start of their hash.
 For a directory in `watched.summarized`, it shows the directory's message once (`~`),
 and then a short line for each file: `changed`, `new` or `removed`, and its path in the
 directory, without the hashes. Claude Code downloads the skills of the user's
