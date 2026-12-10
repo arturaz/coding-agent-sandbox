@@ -19,7 +19,14 @@ let
         programs.agent-sandbox.shellPackages = [
           pkgs.curl
           pkgs.python3
-        ];
+        ]
+        # A 32-bit program: vm.py checks that the seccomp filter does not kill it.
+        ++ pkgs.lib.optional pkgs.stdenv.hostPlatform.isx86_64 (
+          pkgs.runCommand "unshare32" { } ''
+            mkdir -p $out/bin
+            ln -s ${pkgs.pkgsi686Linux.util-linux}/bin/unshare $out/bin/unshare32
+          ''
+        );
       }
 
       # A dialog that answers without a person: it allows allowed.test and narrow.test

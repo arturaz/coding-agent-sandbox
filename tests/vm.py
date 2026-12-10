@@ -206,6 +206,11 @@ with subtest("each project has its own transcripts and memory"):
 with subtest("the agent cannot make a user namespace or put input into the terminal"):
     machine.fail(shell("unshare --user true"))
     machine.fail(shell("unshare --user true", flags="--open"))
+    # On x86_64, the filter lets a 32-bit program through: no SIGSYS (exit
+    # 128 + 31). nono's filter then refuses its system calls, thus it fails.
+    if machine.succeed("uname -m").strip() == "x86_64":
+        out = machine.succeed(shell("unshare32 true; echo $?")).strip()
+        assert out not in ("0", "159"), f"32-bit program: exit {out}"
     # EPERM from the filter. Without it, ENOTTY: the input is not a terminal.
     tiocsti = (
         "import errno, fcntl, termios\n"

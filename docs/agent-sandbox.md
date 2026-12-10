@@ -162,6 +162,12 @@ sandbox for its commands is bubblewrap. agy starts with
 terminal sandbox uses namespaces on Linux. The `/sandbox` of Claude Code does not
 work either. The agents' sandbox does that work.
 
+32-bit programs (for example `/lib/ld-linux.so.2` on x86_64) do not run in the
+sandbox on Linux. The filter of nono's network proxy refuses all system calls that
+are not of the native architecture. Thus a program cannot use 32-bit network calls
+to get past the proxy. A 32-bit program gets an error from its first system call,
+and then usually crashes.
+
 On macOS, there are no namespaces. The filter for the terminal is not there yet.
 
 ## The network

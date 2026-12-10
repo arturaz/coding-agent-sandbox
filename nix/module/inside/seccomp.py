@@ -29,7 +29,13 @@ COMPAT = {
 
 refuse = seccomp.ERRNO(errno.EPERM)
 f = seccomp.SyscallFilter(defaction=seccomp.ALLOW)
-for arch in COMPAT.get(seccomp.system_arch(), []):
+# The Arch constants are signed, but system_arch() gives the same token
+# unsigned. Without the mask, no key matches, no 32-bit architecture is
+# added, and libseccomp kills each 32-bit program.
+native = seccomp.system_arch()
+# Workaround for https://github.com/seccomp/libseccomp/issues/513
+compat = [v for k, v in COMPAT.items() if k & 0xFFFFFFFF == native]
+for arch in compat[0] if compat else []:
     f.add_arch(arch)
 
 for call in ["unshare", "clone"]:
