@@ -44,7 +44,29 @@ type OutputLine = OutputLine.Type
 object CommandWords extends Newtype.WithoutValidationOf[Vector[String]]:
   /** As a JSON array of strings, e.g. a command in a settings file. */
   given upickle.default.ReadWriter[Type] = upickle.default.readwriter[Vector[String]].bimap(_.unwrap, apply)
+
+  /** The shells that a [[summary]] shows by the name of their script. */
+  private val shells: Set[String] = Set("sh", "bash", "dash", "zsh")
+
+  extension (words: CommandWords)
+    /** The command, short, for a person to read. `sh -c <script> <name> <args>` shows
+      * as `<name> <args>`: the script's `$0` is its name. A word with more than one
+      * line shows as `<N lines>`.
+      */
+    def summary: CommandSummary =
+      val shown = words.unwrap match
+        case Vector(shell, "-c", _, name, args*) if shells.contains(shell.split('/').last) => name +: args.toVector
+        case other => other
+
+      CommandSummary(shown.map { word =>
+        if word.contains('\n') then show"<${word.linesIterator.size} lines>"
+        else CommandLine.of(word).unwrap
+      }.mkString(" "))
 type CommandWords = CommandWords.Type
+
+/** A command for a person to read, not for a shell to run ([[CommandWords.summary]]). */
+object CommandSummary extends TextNewtype
+type CommandSummary = CommandSummary.Type
 
 /** A non-absolute entry in a `PATH` environment variable (for example `.`, `bin`, or
   * empty).
