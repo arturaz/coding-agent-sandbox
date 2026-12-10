@@ -307,6 +307,10 @@ let
       programs.agent-sandbox.agents.claude.safeProjectSettings.".mcp.json".mcpServers = false;
     };
 
+    "trustedLinks that is not in the user's home" = withAllAgents {
+      programs.agent-sandbox.trustedLinks = "/nix/var/trusted";
+    };
+
     "a summarized directory that is not watched" = withAllAgents {
       programs.agent-sandbox.agents.claude.watched.summarized.".claude/plugins" = "Not watched.";
     };

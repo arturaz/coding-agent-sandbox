@@ -194,6 +194,24 @@ in
       '';
     };
 
+    trustedLinks = lib.mkOption {
+      type = types.nullOr homePaths.type;
+      default = null;
+      example = "~/.local/state/home-manager/gcroots/current-home/home-files";
+
+      description = ''
+        A directory outside the agents' homes with the same paths as the user's home:
+        the files that you installed there, for example with Home Manager (its module
+        sets this option). An agent can change the links in its home. Thus the check
+        of an agent's `watched` files records the target of each link. When a link at
+        `~/<path>` and `<this directory>/<path>` both point to one file in the Nix
+        store, the check records `<this directory>/<path>` instead. Thus a new
+        generation of your files does not cause the question before the start. A link
+        to another file still does. Null: the check records each target. The agents
+        must not be able to change this directory.
+      '';
+    };
+
     home = lib.mkOption {
       type = homePaths.type;
       default = "~/.local/share/agent-sandbox/home";

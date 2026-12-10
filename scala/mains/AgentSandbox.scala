@@ -506,6 +506,12 @@ final case class WatchedJsonIgnore(path: WatchedPathPattern, keys: Vector[Vector
   *   Directories in `trees` that the report of the changes shows in short.
   * @param sha256sum
   *   coreutils' sha256sum.
+  * @param trustedLinks
+  *   A directory outside the agents' home, with the same paths as the agents' home
+  *   (Home Manager's files of the current generation). A link at `<file>` whose file
+  *   in the Nix store is the file of `<trustedLinks>/<file>` points to
+  *   `<trustedLinks>/<file>` in the state. Thus a new generation is not a change. None:
+  *   the state has each link's own target.
   */
 final case class Watch(
     stamp: os.Path,
@@ -515,6 +521,7 @@ final case class Watch(
     ignoreJson: Vector[WatchedJsonIgnore],
     summarized: Vector[Summarized],
     sha256sum: os.Path,
+    trustedLinks: Option[os.Path],
     review: Review
 ) derives upickle.default.Reader
 
@@ -1547,7 +1554,7 @@ object Main:
       )
       .await
     val (links, regular) = IO.blocking(files.partition(os.isLink(_))).await
-    val linkLines = IO.blocking(links.map(l => show"${l.relativeTo(home)} -> ${os.readLink(l).toString}")).await
+    val linkLines = links.traverse(linkLine(home, watch, _)).await.map(_.unwrap)
     val (jsonFiles, hashFiles) = regular.partition(f => watch.ignoreJson.exists(_.path.matches(f.relativeTo(home))))
     val (parsedJsonLines, unparsedJsonFiles) = jsonFiles
       .traverse { file =>
@@ -1569,6 +1576,26 @@ object Main:
     (values ++ linkLines ++ parsedJsonLines.flatten ++ hashes.map(h => show"${h.file.relativeTo(home)}: sha256 ${h.hash}")).distinct.sorted
       .map(WatchedLine(_))
   }
+
+  /** The line of `link`, a link in `home`: `<file> -> <target>`. When the link and the
+    * same file in `watch.trustedLinks` both resolve to one path in the Nix store, the
+    * target is the path in `watch.trustedLinks`. Thus a new generation of the trusted
+    * files does not change the line, but a link to another file does.
+    */
+  def linkLine(home: os.Path, watch: Watch, link: os.Path): IO[WatchedLine] = async[IO] {
+    val file = link.relativeTo(home)
+    val target = IO.blocking(os.readLink(link).toString).await
+    val trusted = watch.trustedLinks.map(_ / file).filterA(sameStoreFile(link, _)).await
+    WatchedLine(show"$file -> ${trusted.fold(target)(_.toString)}")
+  }
+
+  /** Whether `a` and `b` both resolve to one path in the Nix store. A path out of the
+    * store can change after the check, thus it never counts.
+    */
+  def sameStoreFile(a: os.Path, b: os.Path): IO[Boolean] =
+    (RealPath.resolve(a), RealPath.resolve(b)).mapN((x, y) =>
+      x.zip(y).exists((p, q) => p.unwrap == q.unwrap && p.unwrap.startsWith(os.root / "nix" / "store"))
+    )
 
   /** The lines of the values of `watch.json` in `home`: `<file>: <path> = <value>`. */
   def watchedValues(home: os.Path, watch: Watch): IO[Vector[WatchedLine]] =

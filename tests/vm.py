@@ -160,6 +160,28 @@ with subtest("the sandbox shows the changes to the MCP servers and skills, and a
     assert "changed org1/manifest.json" in out, f"invalid manifest JSON not shown: {out}"
     machine.succeed(fake("true", answer="y"))
 
+    # Outside the sandbox, a generation of Home Manager links the same file of the Nix
+    # store into `trustedLinks` and into the agents' home. A new generation causes no
+    # question. A link that the agent points to another file of the store does.
+    def generation(name: str) -> None:
+        target = machine.succeed(f"readlink -f /etc/{name}").strip()
+        trusted = "~/trusted/.local/share/agent-sandbox/home/.fake/skills"
+        link = "~/.local/share/agent-sandbox/home/.fake/skills/t.md"
+        machine.succeed(as_alice(f"mkdir -p {trusted} && ln -sfn {target} {trusted}/t.md && ln -sfn {target} {link}"))
+
+    generation("skill-a")
+    machine.succeed(fake("true", answer="y"))
+    generation("skill-b")
+    out = machine.succeed(fake("true", answer="y"))
+    assert "Since the last start" not in out, f"a new generation triggered a prompt: {out}"
+    other = machine.succeed("readlink -f /etc/skill-c").strip()
+    machine.succeed(fake(f"ln -sfn {other} ~/.fake/skills/t.md"))
+    out = machine.fail(fake("true", answer="n"))
+    assert ".fake/skills/t.md: the link points to another file" in out, f"no changed link: {out}"
+    assert "before: /home/alice/trusted/" in out, f"no trusted target before: {out}"
+    assert "after:  /nix/store/" in out and "…-skill-c" in out, f"no short store path after: {out}"
+    machine.succeed(fake("true", answer="y"))
+
 with subtest("the mode unsandboxed shows each field of the project's settings that is not safe"):
     def write(path: str, settings: str) -> None:
         machine.succeed(as_alice(f"mkdir -p ~/project/.claude && echo {shlex.quote(settings)} > ~/project/{path}"))

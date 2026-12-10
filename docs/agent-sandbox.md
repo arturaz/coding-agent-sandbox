@@ -1176,6 +1176,18 @@ valid JSON.
 A change that you did not make came from an agent in the sandbox, maybe from a prompt
 injection in another project.
 
+A file that Home Manager puts into the agents' home is a link to the Nix store. Each
+new generation changes the target of the link. A target in the Nix store alone is not
+a reason to trust the link: an agent can point it to another file of the store, and
+an agent with the Nix daemon can add any file to the store. Thus the sandbox compares
+the link with `programs.agent-sandbox.trustedLinks`: a directory with the same paths
+as your home, which the agents cannot change. The Home Manager module sets it to the
+files of the current generation. When the link and the same path in that directory
+both point to one file in the Nix store, the sandbox records the path in that
+directory, not the target. Thus a new generation causes no question, but a link that
+an agent pointed to another file does. The first start after you set the option shows
+these links once.
+
 If you type `n`, the agent does not start, and the next start asks again. Examine the
 files outside the sandbox first. In an editor (no terminal), the sandbox shows a
 warning, and the agent starts. The next start on a terminal asks.

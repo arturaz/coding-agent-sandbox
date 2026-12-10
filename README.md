@@ -179,7 +179,8 @@ run `claude-move-settings` first. Else log in with `claude-mode --open`.
 Before each start, the sandbox shows what changed in the files that all sessions use
 (MCP servers, skills), and asks. Type `d` to see the changes in jjui, or in the command
 of `programs.agent-sandbox.reviewCommand` (docs/agent-sandbox.md, "Review the
-changes").
+changes"). A new Home Manager generation of these files causes no question
+(`programs.agent-sandbox.trustedLinks`).
 
 ## Settings for a team
 

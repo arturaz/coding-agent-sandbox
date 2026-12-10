@@ -918,6 +918,10 @@ let
               command = cfg.reviewCommand;
             };
             sha256sum = lib.getExe' pkgs.coreutils "sha256sum";
+
+            # The same paths as the agents' home, in the trusted files of the user's home.
+            trustedLinks =
+              if cfg.trustedLinks == null then null else "${cfg.trustedLinks}/${homePaths.relative sandboxHome}";
           };
 
       install =

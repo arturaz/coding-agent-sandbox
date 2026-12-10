@@ -260,6 +260,9 @@ let
               };
             };
 
+          # vm.py puts the files of a Home Manager generation there.
+          trustedLinks = "~/trusted";
+
           # Plain text that the test can read, from the jj that the review puts first on
           # PATH.
           reviewCommand = [
@@ -381,6 +384,12 @@ pkgs.testers.runNixOSTest {
         *) exec /bin/sh -c "$SSH_ORIGINAL_COMMAND" ;;
       esac
     '';
+
+    # Three files in the Nix store, for the links of `trustedLinks`: two generations of
+    # a skill, and a skill of an agent.
+    environment.etc."skill-a".source = pkgs.writeText "skill-a" "a";
+    environment.etc."skill-b".source = pkgs.writeText "skill-b" "b";
+    environment.etc."skill-c".source = pkgs.writeText "skill-c" "c";
 
     environment.systemPackages = [
       commands
