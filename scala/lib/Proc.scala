@@ -125,6 +125,18 @@ object PathEnv extends Newtype.WithoutValidationOf[Vector[PathEntry]]:
       */
     def resolve: IO[PathEnv] =
       pathEnv.unwrap.traverse(_.resolve).map(entries => PathEnv(entries.distinct))
+
+    /** The program `program` in the first absolute entry that has it as a file that
+      * can run, as a shell finds a command. None: no absolute entry has it.
+      */
+    def find(program: os.SubPath): IO[Option[os.Path]] =
+      val candidates = pathEnv.unwrap.flatMap {
+        case PathEntry.Absolute(dir) => Some(dir / program)
+        case PathEntry.Resolved(dir) => Some(dir.unwrap / program)
+        case PathEntry.Relative(_)   => None
+      }
+
+      candidates.findM(file => IO.blocking(os.isFile(file) && file.toIO.canExecute))
 type PathEnv = PathEnv.Type
 
 /** Environment variables a process gets on top of this one's. */
