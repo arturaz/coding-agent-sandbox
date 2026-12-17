@@ -78,21 +78,36 @@ enum Readiness:
   /** `daemon.sock` did not accept connections within `readyTimeout`. */
   case TimedOut
 
-/** What `agent-mcp` runs: the stdio-to-HTTP bridge, or a single relayed socket
-  * connection invoked by local socat (`--connect`).
-  */
+/** What `agent-mcp` runs. */
 enum McpAction:
+  /** The stdio-to-HTTP bridge. */
   case Bridge(server: McpServerName)
+
+  /** A single relayed socket connection, invoked by local socat (`--connect`). */
   case Connect(server: McpServerName)
 
-/** The state files and socket path for one `(server, workspace)` daemon instance. */
-final case class DaemonPaths(root: os.Path, socket: UnixSocketPath):
+  /** Write the state directory of the server for the current project (`--state-dir`).
+    *
+    * @param server
+    *   The server. `None` when the user gave no name: then the only configured server.
+    */
+  case StateDir(server: Option[McpServerName])
+
+/** The state files and socket path for one `(server, workspace)` daemon instance.
+  *
+  * @param project
+  *   The workspace root that the daemon serves.
+  */
+final case class DaemonPaths(project: os.Path, root: os.Path, socket: UnixSocketPath):
   val lock: os.Path = root / "lock"
   val leasesDir: os.Path = root / "leases"
   val sockDir: os.Path = socket.unwrap / os.up
   val pidFile: os.Path = root / "daemon.pid"
   val logFile: os.Path = root / "daemon.log"
   val proxyLog: os.Path = root / "proxy.log"
+
+  /** Holds the path of `project`, so that the user can find the directory of a project. */
+  val projectFile: os.Path = root / "project"
 
 object DaemonPaths:
   private val socketName = "daemon.sock"
@@ -117,8 +132,18 @@ object DaemonPaths:
       case None =>
         val uid = unistd.getuid().toLong
         UnixSocketPath.parse(os.root / "tmp" / show"agent-sandbox-mcp-$uid" / hash / socketName)
-    socket.map(DaemonPaths(root, _))
+    socket.map(DaemonPaths(project, root, _))
   }
+
+  /** The paths for the project of the working directory: its VCS root, else the
+    * working directory itself.
+    */
+  def ofWorkingDir(stateDir: os.Path, server: McpServerName): IO[Either[Message, DaemonPaths]] =
+    for
+      cwd <- IO(os.pwd)
+      project <- VcsRoot.of(cwd).map(_.getOrElse(cwd))
+      paths <- of(stateDir, server, project)
+    yield paths
 
 /** Manages the lifecycle of per-workspace shared MCP daemons on the host. */
 object DaemonManager:
@@ -130,14 +155,14 @@ object DaemonManager:
     * not already running, and returns the path to `daemon.sock`. When released, removes
     * the lease and immediately stops the daemon if no other live leases remain.
     */
-  def withLease(paths: DaemonPaths, spec: ServerSpec, project: os.Path): Resource[IO, UnixSocketPath] =
+  def withLease(paths: DaemonPaths, spec: ServerSpec): Resource[IO, UnixSocketPath] =
     val leaseFile = paths.leasesDir / show"${unistd.getpid()}-${System.nanoTime()}"
     for
       _ <- Files.exclusiveLock(leaseFile)
-      _ <- Resource.make(ensureRunning(paths, spec, project))(_ => releaseLease(paths, leaseFile))
+      _ <- Resource.make(ensureRunning(paths, spec))(_ => releaseLease(paths, leaseFile))
     yield paths.socket
 
-  private def ensureRunning(paths: DaemonPaths, spec: ServerSpec, project: os.Path): IO[Unit] =
+  private def ensureRunning(paths: DaemonPaths, spec: ServerSpec): IO[Unit] =
     Files.exclusiveLock(paths.lock).use { _ =>
       UnixSocket.canConnect(paths.socket).flatMap {
         case true => IO.unit
@@ -149,9 +174,10 @@ object DaemonManager:
               os.makeDir.all(paths.sockDir, perms = "rwx------")
               val _ = os.remove(paths.socket.unwrap)
             }
+            _ <- Files.writeWholePrivate(paths.projectFile, show"${paths.project}\n")
             pid <- Proc.spawnDetached(
               CommandWords(Vector(spec.daemon.toString)),
-              project,
+              paths.project,
               paths.logFile,
               Env(Map(SandboxEnvVar.DaemonSocketDir.name -> paths.sockDir.toString)),
               unset = SandboxEnvVar.peerDaemonUnset
@@ -261,16 +287,14 @@ object Host:
             ExitCode.Error
 
           case Some(spec) =>
-            val cwd = IO(os.pwd).liftToScript.await
-            val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
-            val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
+            val paths = DaemonPaths.ofWorkingDir(config.stateDir, server).liftToScript.await.orFail.await
             action match
               case "connect" =>
                 Proc.exec(CommandWords(Vector(config.socat.toString, "-lf", "/dev/null", "-", show"UNIX-CONNECT:${paths.socket}"))).await
 
               case "lease" =>
                 DaemonManager
-                  .withLease(paths, spec, project)
+                  .withLease(paths, spec)
                   .use(_ => writeLine("OK") >> drainStdin)
                   .attempt
                   .liftToScript
@@ -293,11 +317,30 @@ object Main:
   val name: CommandName = CommandName("agent-mcp")
 
   val command: Command[McpAction] =
-    val connect = Opts.flag("connect", "Relay one connection to the host MCP supervisor (internal).").orFalse
     val server = Opts.argument[String]("server").map(McpServerName(_))
+    val connect =
+      Opts.flag("connect", "Relay one connection to the host MCP supervisor (internal).") *> server.map(McpAction.Connect(_))
+    val stateDir = Opts.flag(
+      "state-dir",
+      "Show the path of the server's state directory (logs, PID) for the project of the working directory, then stop. Without a server name, use the only configured server."
+    ) *> server.orNone.map(McpAction.StateDir(_))
     Command(name.unwrap, "Connect a coding agent's stdio MCP client to a shared sandboxed HTTP MCP server.")(
-      (connect, server).mapN((isConnect, s) => if isConnect then McpAction.Connect(s) else McpAction.Bridge(s))
+      connect.orElse(stateDir).orElse(server.map(McpAction.Bridge(_)))
     )
+
+  /** The server that `--state-dir` shows: the given one, else the only configured one. */
+  private def stateDirServer(config: ClientConfig, asked: Option[McpServerName]): Either[Message, McpServerName] =
+    val configured = config.servers.keys.toVector.sortBy(_.unwrap)
+    val names = configured.map(_.unwrap).mkString(", ")
+    asked match
+      case Some(server) =>
+        Either.cond(config.servers.contains(server), server, msg"unknown shared MCP server: ${server.unwrap}. Configured: $names.")
+
+      case None =>
+        configured match
+          case Vector(only) => Right(only)
+
+          case _ => Left(msg"give the name of a shared MCP server. Configured: $names.")
 
   private def withRemoteLease(socat: os.Path, hostSocket: os.Path, server: McpServerName): Resource[IO, Unit] =
     Proc
@@ -347,6 +390,16 @@ object Main:
     val Configured(file, action) = Service.parse(command, cliArgs).await
     val config = Service.readUserConfig[ClientConfig](file).await
     action match
+      case McpAction.StateDir(asked) =>
+        val server = stateDirServer(config, asked).orFail.await
+        val paths = DaemonPaths.ofWorkingDir(config.stateDir, server).liftToScript.await.orFail.await
+        val exists = IO.blocking(os.isDir(paths.root)).liftToScript.await
+        failUnless(exists)(
+          msg"${paths.root} does not exist: the shared MCP server ${server.unwrap} did not start for ${paths.project}."
+        ).await
+        Output.plain.println(paths.root.toString).liftToScript.await
+        ExitCode.Success
+
       case McpAction.Connect(server) =>
         failUnless(config.servers.contains(server))(msg"unknown shared MCP server: ${server.unwrap}.").await
         val socketsDir = UnixSocket.sandboxSockets.liftToScript.await
@@ -383,9 +436,7 @@ object Main:
           .orFail
           .await
         val endpoint = endpointUri(spec, localPort).orFail.await
-        val cwd = IO(os.pwd).liftToScript.await
-        val project = VcsRoot.of(cwd).liftToScript.await.getOrElse(cwd)
-        val paths = DaemonPaths.of(config.stateDir, server, project).liftToScript.await.orFail.await
+        val paths = DaemonPaths.ofWorkingDir(config.stateDir, server).liftToScript.await.orFail.await
         val socketsDirOpt = UnixSocket.sandboxSockets.liftToScript.await
         socketsDirOpt match
           case Some(socketsDir) =>
@@ -424,7 +475,7 @@ object Main:
 
           case None =>
             val relay = for
-              daemonSocket <- DaemonManager.withLease(paths, spec, project)
+              daemonSocket <- DaemonManager.withLease(paths, spec)
               _ <- Proc.running(
                 os.proc(
                   config.socat,

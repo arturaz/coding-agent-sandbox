@@ -5,6 +5,16 @@
 let
   cfg = config.programs.agent-sandbox;
   homePaths = import ./module/home-paths.nix { inherit lib; };
+
+  # `cd-shared-mcp [server]` goes to the state directory of a shared MCP server for the
+  # project of the working directory (`agent-mcp --state-dir`). A program cannot change
+  # the directory of its shell, thus this is a shell function. bash and zsh both read it.
+  cdSharedMcp = lib.mkIf (cfg.sharedMcp != { }) ''
+    cd-shared-mcp() {
+      local dir
+      dir=$(agent-mcp --state-dir "$@") && cd "$dir"
+    }
+  '';
 in
 {
   imports = [ ./module ];
@@ -14,6 +24,8 @@ in
   config = lib.mkIf cfg.enable {
     assertions = map (a: { inherit (a) assertion message; }) cfg.assertions;
     home.packages = [ cfg.package ];
+    programs.bash.initExtra = cdSharedMcp;
+    programs.zsh.initContent = cdSharedMcp;
 
     # The files of Home Manager's current generation: its activation links them into
     # the home, also into the agents' homes. The agents cannot change Home Manager's

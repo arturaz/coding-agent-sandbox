@@ -571,6 +571,12 @@ in that project share it through `agent-mcp <name>`:
   `proxy.log` in the server's state directory holds the bridge's log lines.
 - **Outside the sandbox:** In an `externallySandboxed` profile or the `unsandboxed`
   mode, `agent-mcp <name>` connects to the same peer sandboxed server directly.
+- **State directory:** Each server has one state directory for each project, under
+  `shared-mcp/` in `programs.agent-sandbox.stateDir`. Its name has a hash of the server
+  and the project path. The file `project` in it holds the project path. Run
+  `agent-mcp --state-dir [<name>]` in a project to show the path of the directory.
+  With Home Manager, the shell function `cd-shared-mcp [<name>]` goes to it (bash and
+  zsh). Without a name, both use the only configured server.
 
 ## /ide
 
