@@ -1,6 +1,7 @@
 # The presets: sets of network domains that all agents reach, each on or off
 # (`programs.agent-sandbox.presets.<name>`). Each adds to `programs.agent-sandbox.domains`
-# (network.nix). Review this file to see what an agent can reach.
+# (network.nix), and a preset with `tunnels` adds to `programs.agent-sandbox.tunnels`.
+# Review this file to see what an agent can reach.
 #
 # Each domain is a way for an agent to send data out (with a token of its own), so add
 # one only for a reason. Each domain gets only the requests that the agents need
@@ -86,6 +87,27 @@ let
       };
     };
 
+    mill = {
+      default = false;
+
+      description = ''
+        Maven Central for the native launcher of Mill 1.x: a tunnel to repo1.maven.org,
+        thus all requests to it, not only GET and HEAD.
+      '';
+
+      # Mill's native launcher (GraalVM) downloads Mill's daemon with coursier before
+      # it starts a JVM. It does not read JDK_JAVA_OPTIONS or JAVA_OPTS, and it ignores
+      # `-D` arguments. A GraalVM program gets its trusted CAs only from system
+      # properties or from the CAs of its build. Thus it cannot trust the proxy's CA,
+      # and the proxy must not decrypt its traffic (`tunnels`). It reads the proxy
+      # from CS_MAVEN_HOME (java-network.sh). Maven Central takes no uploads on
+      # repo1.maven.org (a release goes through central.sonatype.com). But the proxy
+      # cannot see the requests in the tunnel: a CDN that sends a request to another
+      # site by its Host header would get the data. Thus not on by default.
+      domains."repo1.maven.org" = readOnly;
+      tunnels = [ "repo1.maven.org" ];
+    };
+
     nonoDocs = {
       default = false;
       description = "nono's website, read-only, for the work on the sandbox's profile.";
@@ -102,7 +124,13 @@ in
     }
   ) presets;
 
-  config.programs.agent-sandbox.domains = lib.mkMerge (
-    lib.mapAttrsToList (name: preset: lib.mkIf cfg.${name} preset.domains) presets
-  );
+  config.programs.agent-sandbox = {
+    domains = lib.mkMerge (
+      lib.mapAttrsToList (name: preset: lib.mkIf cfg.${name} preset.domains) presets
+    );
+
+    tunnels = lib.mkMerge (
+      lib.mapAttrsToList (name: preset: lib.mkIf cfg.${name} (preset.tunnels or [ ])) presets
+    );
+  };
 }

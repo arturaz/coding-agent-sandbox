@@ -168,7 +168,7 @@ in
       proxy's CA, and only to a domain where the agent cannot send data to a person
       other than the user. A tunnel does not add a domain: a session gets it only when
       it reaches the domain (`domains`, or the domains of an agent, a mode or a shared
-      MCP server).
+      MCP server). The preset `mill` adds one.
     '';
   };
 

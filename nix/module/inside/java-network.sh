@@ -14,6 +14,10 @@
 # load the library from there, outside the sandbox. scala-cli shows a warning about the
 # argument file in JDK_JAVA_OPTIONS, and ignores it.
 #
+# Mill's native launcher (GraalVM) reads the proxy from CS_MAVEN_HOME. But it has no
+# way to get the truststore: see the preset `mill` (presets.nix). The launcher gives
+# JDK_JAVA_OPTIONS to the Mill daemon (a JVM).
+#
 # Java programs do not use HTTPS_PROXY. nono gives each session its own proxy port,
 # password and certificate authority (CA). Thus this runs in each session:
 # - On Linux, Java connects to the proxy at 127.0.0.1. On macOS, Java connects at ::1

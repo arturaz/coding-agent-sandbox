@@ -1,8 +1,9 @@
 # The flake's checks (`nix flake check`): the package, a Home Manager home, a team's
-# settings, the flags of the default modes and the parts of their settings, settings
-# that must fail, git over ssh through agent-git-ssh (git-ssh.nix), and on Linux a VM
-# that runs the sandbox (vm.nix), one for the Streamable HTTP MCP bridge
-# (mcp-bridge.nix), and one for nono's patch fallback-route.patch (nono-fallback.nix).
+# settings, the flags of the default modes and the parts of their settings, the tunnel
+# of the team in nono's profile, settings that must fail, git over ssh through
+# agent-git-ssh (git-ssh.nix), and on Linux a VM that runs the sandbox (vm.nix), one
+# for the Streamable HTTP MCP bridge (mcp-bridge.nix), and one for nono's patch
+# fallback-route.patch (nono-fallback.nix).
 {
   pkgs,
   home-manager,
@@ -14,12 +15,14 @@ let
   inherit (pkgs.stdenv.hostPlatform) isLinux system;
   access = self.lib.access;
 
-  # The settings of a team: other domains, a TCP server, a git repository over ssh, a
-  # path to read and one to hide, modes of its own (one with ssh), a flag of its own, the images of the
-  # clipboard, rules of commands on remote hosts, and only Claude Code.
+  # The settings of a team: other domains, a tunnel (the preset `mill`), a TCP server, a
+  # git repository over ssh, a path to read and one to hide, modes of its own (one with
+  # ssh), a flag of its own, the images of the clipboard, rules of commands on remote
+  # hosts, and only Claude Code.
   team = {
     programs.agent-sandbox = {
       presets.nixCache = false;
+      presets.mill = true;
       domains."gitlab.example.com" = access.readOnly;
       tcp."db.example.com:5432" = { };
       gitReadOnlyRepos."gitlab.example.com/team/flake-input.git" = { };
@@ -744,6 +747,22 @@ let
   # settings and with the team's.
   mismatches = (configOf (withAllAgents { })).partsMismatches ++ (configOf [ team ]).partsMismatches;
 
+  # nono's `allow_domain` of a session with the team's settings.
+  teamAllowDomain =
+    ((configOf [ team ]).nonoProfile {
+      domains = { };
+      openNetwork = false;
+    }).network.allow_domain;
+
+  isEntryOf = domain: entry: lib.isAttrs entry && entry.domain == domain;
+
+  # repo1.maven.org (the preset `mill`) is a plain host without request rules, and
+  # gitlab.example.com keeps its request rules.
+  tunnelRendered =
+    lib.elem "repo1.maven.org" teamAllowDomain
+    && !lib.any (isEntryOf "repo1.maven.org") teamAllowDomain
+    && lib.any (isEntryOf "gitlab.example.com") teamAllowDomain;
+
   # Those of `wrong` that evaluate: none must.
   accepted = lib.filterAttrs (
     _: modules:
@@ -835,6 +854,11 @@ in
     inherit pkgs;
     configOf = module: configOf (withAllAgents module);
   };
+
+  tunnels =
+    lib.throwIfNot tunnelRendered
+      "nono's allow_domain with the team's settings does not have repo1.maven.org as a tunnel and gitlab.example.com with its rules: ${builtins.toJSON teamAllowDomain}."
+      (pkgs.runCommand "tunnels" { } "touch $out");
 
   wrong-settings-fail =
     lib.throwIf (accepted != { })

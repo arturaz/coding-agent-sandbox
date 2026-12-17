@@ -183,7 +183,8 @@ domains, each with a comment that says why:
     as it evaluates), `npm`, `nixCache` (the binary cache, and the global flake
     registry with the channels' tarballs, for names such as `nixpkgs#hello`) and
     `maven` (Maven Central and Scala's nightly repository).
-  - Off by default: `nonoDocs` (nono's website).
+  - Off by default: `nonoDocs` (nono's website) and `mill` (a tunnel to Maven
+    Central for Mill's native launcher, see [Mill](#mill)).
 - `agentDomains.<agent>` in `nix/module/sandbox-settings.nix`: the API, the
   renewal of the login and the updates of one
   agent. Thus an agent does not reach the API of another agent. `agent-shell <agent>`
@@ -278,6 +279,28 @@ scala-cli is a GraalVM native program. It does not read the argument file in
 JAVA_OPTS and JDK_JAVA_OPTIONS environment variables. Other options are ignored:
 @<file>`. You can ignore the warning: scala-cli gets its properties from
 `SCALA_CLI_CONFIG`.
+
+### Mill
+
+Mill 1.x starts with a native launcher (GraalVM). The launcher downloads Mill's daemon
+with coursier before it starts a JVM. It reads the proxy from `CS_MAVEN_HOME`. But it
+does not read `JDK_JAVA_OPTIONS` or `JAVA_OPTS`, and it ignores `-D` arguments. A
+GraalVM program gets its trusted certificate authorities only from system properties
+or from its build. Thus the launcher cannot trust nono's certificate authority, and
+the download fails with `PKIX path building failed`. The daemon is a JVM: the launcher
+gives it `JDK_JAVA_OPTIONS`, thus it downloads through the proxy as the other Java
+programs do.
+
+The preset `mill` (off by default) makes the download work. It adds
+`repo1.maven.org` to `programs.agent-sandbox.tunnels`: nono's proxy does not decrypt
+the HTTPS traffic to that domain (a tunnel). Thus the proxy cannot see the requests,
+and the agent can send all requests to Maven Central, not only `GET` and `HEAD`.
+Maven Central takes no uploads on `repo1.maven.org`. But a CDN that sends a request to
+another site by its `Host` header would get the data. If you do not want a tunnel,
+use Mill's JVM launcher in the sandbox: it reads `JDK_JAVA_OPTIONS`.
+
+When the build sets `mill-jvm-version`, the launcher also downloads a JVM. That
+download goes to other domains, which have no tunnel. Thus it fails in the sandbox.
 
 The proxy refuses other domains (HTTP status 403), or first asks you (see
 [Approve a domain](#approve-a-domain)). Thus Claude Code's WebFetch works only for
@@ -1126,7 +1149,8 @@ before the sandbox's `agy` in PATH. Then `agy` alone starts without the sandbox.
   uploads: no `git push`, no change through GitHub's API, no `npm publish`, also with
   a token of the agent's own. These ways stay:
   - A domain that you add with `any`, or with an upload request.
-  - A domain in `tunnels`. The proxy does not see its requests.
+  - A domain in `tunnels` (for example, with the preset `mill`). The proxy does not
+    see its requests.
   - A TCP server in `tcp`. It gets all that the agent sends to it.
   - The Nix daemon, in a mode with `nix`. It builds outside the sandbox, and a build
     can get any URL (see [The Nix daemon](#the-nix-daemon)).
