@@ -738,11 +738,7 @@ let
 
       inherit (p) hidden;
 
-      domains =
-        if p.proxyDomains == null then
-          null
-        else
-          lib.mapAttrsToList (domain: endpoints: { inherit domain endpoints; }) p.proxyDomains;
+      domains = if p.proxyDomains == null then null else access.requests cfg.tunnels p.proxyDomains;
 
       tcp = lib.attrNames p.tcp;
 
@@ -782,6 +778,14 @@ let
         e-shared-mcp =
           lib.optional (!apiNetwork && cfg.sharedMcp != { })
             "shared sandboxed MCP servers: ${lib.concatStringsSep ", " (lib.attrNames cfg.sharedMcp)} (programs.agent-sandbox.sharedMcp)";
+
+        # Only the tunnels of the domains that the session reaches (`render` in lib.nix).
+        g-tunnels =
+          let
+            tunnels = lib.filter (d: p.proxyDomains != null && p.proxyDomains ? ${d}) (lib.unique cfg.tunnels);
+          in
+          lib.optional (tunnels != [ ])
+            "all requests to ${lib.concatStringsSep ", " tunnels}: nono's proxy does not decrypt their HTTPS traffic (programs.agent-sandbox.tunnels)";
       };
     };
 

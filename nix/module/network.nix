@@ -156,6 +156,22 @@ in
     '';
   };
 
+  options.programs.agent-sandbox.tunnels = lib.mkOption {
+    type = lib.types.listOf (lib.types.strMatching access.domainRegex);
+    default = [ ];
+
+    description = ''
+      The domains whose HTTPS traffic nono's proxy does not decrypt. The proxy sends
+      the TLS connection to the domain as it is (a tunnel). Thus it cannot see the
+      requests, and the request rules of the domain do not apply: the agent can send
+      all requests to it. Use a tunnel only for a program that cannot trust the
+      proxy's CA, and only to a domain where the agent cannot send data to a person
+      other than the user. A tunnel does not add a domain: a session gets it only when
+      it reaches the domain (`domains`, or the domains of an agent, a mode or a shared
+      MCP server).
+    '';
+  };
+
   options.programs.agent-sandbox.tcp = lib.mkOption {
     default = { };
 
@@ -282,7 +298,7 @@ in
           inherit domains openNetwork;
           homeMode = homeMode || apiNetwork || updateMode;
         };
-        allowDomain = if proxyDomains == null then [ "*" ] else access.render proxyDomains;
+        allowDomain = if proxyDomains == null then [ "*" ] else access.render cfg.tunnels proxyDomains;
 
         # The agent's home: in the home mode not the user's, which is read-only.
         agentHome = sandboxSettings.agentHome sandboxHome homeMode;
@@ -392,9 +408,14 @@ in
 
   config.programs.agent-sandbox.assertions =
     map (domain: {
-      assertion = builtins.match "[a-z0-9-]+([.][a-z0-9-]+)+" domain != null;
+      assertion = builtins.match access.domainRegex domain != null;
       message = "programs.agent-sandbox: ${domain} is not a domain name.";
     }) allDomains
+    # A tunnel only changes how the proxy passes a domain that a session reaches.
+    ++ map (domain: {
+      assertion = lib.elem domain allDomains;
+      message = "programs.agent-sandbox.tunnels: no session reaches ${domain}. Add it to `domains`, or to the domains of an agent, a mode or a shared MCP server.";
+    }) cfg.tunnels
     ++ map (domain: {
       assertion = !(cfg.domains ? ${domain});
       message = "programs.agent-sandbox: ${domain} is in `domains` and in the domains of an agent.";

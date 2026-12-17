@@ -331,6 +331,14 @@ let
       ];
     };
 
+    "a tunnel to a domain that no session reaches" = withAllAgents {
+      programs.agent-sandbox.tunnels = [ "maven.example.com" ];
+    };
+
+    "a tunnel that is not a domain name" = withAllAgents {
+      programs.agent-sandbox.tunnels = [ "Not_A_Domain" ];
+    };
+
     "a domain of all agents that an agent has too" = withAllAgents {
       programs.agent-sandbox.domains."api.anthropic.com" = access.readOnly;
     };

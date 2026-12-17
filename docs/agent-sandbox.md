@@ -1126,6 +1126,7 @@ before the sandbox's `agy` in PATH. Then `agy` alone starts without the sandbox.
   uploads: no `git push`, no change through GitHub's API, no `npm publish`, also with
   a token of the agent's own. These ways stay:
   - A domain that you add with `any`, or with an upload request.
+  - A domain in `tunnels`. The proxy does not see its requests.
   - A TCP server in `tcp`. It gets all that the agent sends to it.
   - The Nix daemon, in a mode with `nix`. It builds outside the sandbox, and a build
     can get any URL (see [The Nix daemon](#the-nix-daemon)).
@@ -1602,7 +1603,7 @@ command.
 
 Change the settings `programs.agent-sandbox.*`:
 
-- `domains`, `tcp` and `presets` for the network of all agents.
+- `domains`, `tunnels`, `tcp` and `presets` for the network of all agents.
 - `readOnly` for the paths of your home that all agents read, `homeHidden` for the
   paths that the home mode hides.
 - `agents.<name>.fixedFiles` for the files of an agent's home that the agent cannot

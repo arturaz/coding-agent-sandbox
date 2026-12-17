@@ -640,7 +640,7 @@ in
                 {
                   inherit name;
                   rules = ruleLists.${name} or [ ];
-                  domains = access.render agentDomains;
+                  domains = access.requests top.tunnels agentDomains;
                   saved = "${cfg.saved}/${name}";
                   dirRules = dirRuleLists.${name} or [ ];
                   dirSaved = "${cfg.dirs.saved}/${name}";
