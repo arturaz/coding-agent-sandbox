@@ -273,6 +273,12 @@ authority (through `JDK_JAVA_OPTIONS`, `CS_MAVEN_HOME` and `SCALA_CLI_CONFIG`).
 Thus they download through the proxy in all modes, with the same domains as the
 other programs.
 
+scala-cli is a GraalVM native program. It does not read the argument file in
+`JDK_JAVA_OPTIONS`, thus it shows the warning `Only java properties are supported in
+JAVA_OPTS and JDK_JAVA_OPTIONS environment variables. Other options are ignored:
+@<file>`. You can ignore the warning: scala-cli gets its properties from
+`SCALA_CLI_CONFIG`.
+
 The proxy refuses other domains (HTTP status 403), or first asks you (see
 [Approve a domain](#approve-a-domain)). Thus Claude Code's WebFetch works only for
 the listed sites and for the sites that you allow.

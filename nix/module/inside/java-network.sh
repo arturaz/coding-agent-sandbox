@@ -11,7 +11,8 @@
 # its properties in `java.properties` of a copy of its settings for this session
 # (SCALA_CLI_CONFIG). On macOS, its file watcher (swoval) puts its native library into
 # `swoval.tmpdir`. Not into the system's temporary directory: the user's own programs
-# load the library from there, outside the sandbox.
+# load the library from there, outside the sandbox. scala-cli shows a warning about the
+# argument file in JDK_JAVA_OPTIONS, and ignores it.
 #
 # Java programs do not use HTTPS_PROXY. nono gives each session its own proxy port,
 # password and certificate authority (CA). Thus this runs in each session:
