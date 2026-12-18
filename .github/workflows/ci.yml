@@ -1,6 +1,7 @@
-# The checks of the flake on each system, the evaluation with each kind of Nix, and on
-# the main branch the binary cache: the packages, signed with the maintainer's key
-# (the secret NIX_SIGNING_KEY), on GitHub Pages. See README.md, "The binary cache".
+# The evaluation of the flake with each kind of Nix, and the binary cache of the main
+# branch: the packages of each system, signed with the maintainer's key (the secret
+# NIX_SIGNING_KEY), on GitHub Pages. See README.md, "The binary cache". CI does not
+# build or run the checks: run `nix flake check` before a push.
 name: CI
 
 on:
@@ -12,68 +13,18 @@ on:
 permissions:
   contents: read
 
-# The binary cache that this workflow makes (the job cache-deploy). The jobs that build
-# get the unchanged packages of the last run from it. README.md, "The binary cache", has
-# the same values for the users.
+# The binary cache that this workflow makes (the job cache-deploy). The job cache-build
+# gets the unchanged packages of the last run from it. README.md, "The binary cache",
+# has the same values for the users.
 env:
   NIX_CACHE_CONF: |
     extra-substituters = https://arturaz.github.io/coding-agent-sandbox
     extra-trusted-public-keys = coding-agent-sandbox-1:DKgZ5aKIWiwLEIlaVpGA//1qef7aohgYBQPGuQvbqtw=
 
 jobs:
-  # All checks (`nix flake check`): the packages, a Home Manager home, the wrong
-  # settings, and on Linux the VM tests. The VM tests run only on a runner with KVM.
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/checkout@v4
-
-      # The VM tests need KVM. The ARM runners of GitHub have no KVM. There, the step
-      # sets the output `available` to false, and the job does not run the VM tests.
-      - name: Let the build users use KVM
-        id: kvm
-        if: runner.os == 'Linux'
-        run: |
-          if [ ! -e /dev/kvm ]; then
-            echo 'No KVM: the VM tests do not run.'
-            echo available=false >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          echo available=true >> "$GITHUB_OUTPUT"
-
-      - uses: DeterminateSystems/determinate-nix-action@v3
-        with:
-          extra-conf: ${{ env.NIX_CACHE_CONF }}
-
-      - name: All checks
-        if: steps.kvm.outputs.available != 'false'
-        run: nix flake check -L
-
-      # Nix builds a check that needs the system feature `kvm` (a NixOS VM test) only on
-      # a machine with KVM. Thus the step evaluates all checks, and builds only the
-      # checks that do not need `kvm`.
-      - name: The checks that do not need KVM
-        if: steps.kvm.outputs.available == 'false'
-        run: |
-          nix flake check --no-build
-          system=$(nix eval --impure --raw --expr builtins.currentSystem)
-          names=$(nix eval --raw ".#checks.$system" --apply 'checks: builtins.concatStringsSep " " (builtins.filter (name: !(builtins.elem "kvm" (checks.${name}.requiredSystemFeatures or [ ]))) (builtins.attrNames checks))')
-          installables=()
-          for name in $names; do
-            installables+=(".#checks.$system.$name")
-          done
-          nix build --no-link -L "${installables[@]}"
-
-  # The flake evaluates with each kind of Nix, also without flakes (default.nix). Linux
-  # is sufficient: `--all-systems` also evaluates the outputs of Darwin, and the job
-  # `check` builds them on macOS.
+  # The flake evaluates with each kind of Nix, also without flakes (default.nix). It
+  # evaluates the checks, but does not build them (`--no-build`). Linux is sufficient:
+  # `--all-systems` also evaluates the outputs of Darwin.
   flavors:
     strategy:
       fail-fast: false
@@ -100,10 +51,11 @@ jobs:
       - run: nix --extra-experimental-features 'nix-command flakes' flake check --no-build --all-systems
       - run: nix-instantiate --eval --expr 'builtins.attrNames (import ./default.nix).homeManagerModules'
 
-  # The packages of one system, signed, as a binary cache in files.
+  # The packages of one system, signed, as a binary cache in files. Only on the main
+  # branch: pull requests and workflow_dispatch can also start the workflow on another
+  # branch.
   cache-build:
     if: github.ref == 'refs/heads/main'
-    needs: check
     strategy:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]

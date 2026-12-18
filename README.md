@@ -263,8 +263,9 @@ The cache has the builds of the flake's own nixpkgs only. Thus do not set
 
 - `nix flake check`: builds the packages, a Home Manager home and a team's settings,
   checks that wrong settings fail, and on Linux runs a VM with the sandbox
-  (`tests/`). CI (`.github/workflows/ci.yml`) runs the VM tests only on a runner with
-  KVM.
+  (`tests/`). CI (`.github/workflows/ci.yml`) evaluates the flake with each kind of
+  Nix and builds the binary cache. It does not build or run the checks. Run `nix flake
+  check` before a push.
 - The program: `scala/` and `project.scala` (Scala Native, with scala-cli). After a
   change to the dependencies, update `depsHash` in `packages/agent-sandbox.nix`.
 - [AGENTS.md](AGENTS.md) has the rules for the code.

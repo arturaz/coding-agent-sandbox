@@ -22,7 +22,8 @@ sandbox works. This file holds the rules, and what an agent would otherwise get 
 - `packages/`: `agent-sandbox.nix` (the program), `scala-native.nix` (how a Scala
   Native program builds), `nono/` (nono with a patch, under Apache-2.0).
 - `tests/`: the flake's checks, with a NixOS VM test (`vm.nix`, `vm.py`).
-- `.github/workflows/`: CI, and the binary cache on GitHub Pages.
+- `.github/workflows/`: CI, which evaluates the flake with each kind of Nix and builds
+  the binary cache on GitHub Pages. It does not build or run the checks.
 
 ## Rules
 
