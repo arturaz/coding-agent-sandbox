@@ -12,6 +12,14 @@ on:
 permissions:
   contents: read
 
+# The binary cache that this workflow makes (the job cache-deploy). The jobs that build
+# get the unchanged packages of the last run from it. README.md, "The binary cache", has
+# the same values for the users.
+env:
+  NIX_CACHE_CONF: |
+    extra-substituters = https://arturaz.github.io/coding-agent-sandbox
+    extra-trusted-public-keys = coding-agent-sandbox-1:DKgZ5aKIWiwLEIlaVpGA//1qef7aohgYBQPGuQvbqtw=
+
 jobs:
   # All checks (`nix flake check`): the packages, a Home Manager home, the wrong
   # settings, and on Linux the VM tests. The VM tests run only on a runner with KVM.
@@ -41,6 +49,8 @@ jobs:
           echo available=true >> "$GITHUB_OUTPUT"
 
       - uses: DeterminateSystems/determinate-nix-action@v3
+        with:
+          extra-conf: ${{ env.NIX_CACHE_CONF }}
 
       - name: All checks
         if: steps.kvm.outputs.available != 'false'
@@ -100,7 +110,10 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: DeterminateSystems/determinate-nix-action@v3
+        with:
+          extra-conf: ${{ env.NIX_CACHE_CONF }}
 
       - name: Build, copy into a binary cache in files, and sign
         env:
