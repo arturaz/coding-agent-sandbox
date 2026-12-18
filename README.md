@@ -248,7 +248,7 @@ Nix, as root:
 
 ```
 extra-substituters = https://arturaz.github.io/coding-agent-sandbox
-extra-trusted-public-keys = coding-agent-sandbox-1:PUBLIC_KEY
+extra-trusted-public-keys = coding-agent-sandbox-1:DKgZ5aKIWiwLEIlaVpGA//1qef7aohgYBQPGuQvbqtw=
 ```
 
 - Nix and Lix: `/etc/nix/nix.conf`, then restart the Nix daemon.
