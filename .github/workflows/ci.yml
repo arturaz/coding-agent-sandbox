@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   # All checks (`nix flake check`): the packages, a Home Manager home, the wrong
-  # settings, and on Linux the VM test.
+  # settings, and on Linux the VM tests. The VM tests run only on a runner with KVM.
   check:
     strategy:
       fail-fast: false
@@ -24,16 +24,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The VM test needs KVM.
+      # The VM tests need KVM. The ARM runners of GitHub have no KVM. There, the step
+      # sets the output `available` to false, and the job does not run the VM tests.
       - name: Let the build users use KVM
+        id: kvm
         if: runner.os == 'Linux'
         run: |
+          if [ ! -e /dev/kvm ]; then
+            echo 'No KVM: the VM tests do not run.'
+            echo available=false >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          echo available=true >> "$GITHUB_OUTPUT"
 
       - uses: DeterminateSystems/determinate-nix-action@v3
-      - run: nix flake check -L
+
+      - name: All checks
+        if: steps.kvm.outputs.available != 'false'
+        run: nix flake check -L
+
+      # Nix builds a check that needs the system feature `kvm` (a NixOS VM test) only on
+      # a machine with KVM. Thus the step evaluates all checks, and builds only the
+      # checks that do not need `kvm`.
+      - name: The checks that do not need KVM
+        if: steps.kvm.outputs.available == 'false'
+        run: |
+          nix flake check --no-build
+          system=$(nix eval --impure --raw --expr builtins.currentSystem)
+          names=$(nix eval --raw ".#checks.$system" --apply 'checks: builtins.concatStringsSep " " (builtins.filter (name: !(builtins.elem "kvm" (checks.${name}.requiredSystemFeatures or [ ]))) (builtins.attrNames checks))')
+          installables=()
+          for name in $names; do
+            installables+=(".#checks.$system.$name")
+          done
+          nix build --no-link -L "${installables[@]}"
 
   # The flake evaluates with each kind of Nix, also without flakes (default.nix).
   flavors:
@@ -110,7 +136,8 @@ jobs:
           merge-multiple: true
 
       - name: Describe the cache
-        run: printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 50\n' > cache/nix-cache-info
+        run: |
+          printf 'StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 50\n' > cache/nix-cache-info
 
       - uses: actions/upload-pages-artifact@v3
         with:
