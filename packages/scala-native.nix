@@ -10,7 +10,7 @@
 #     mismatch. Put the hash that it got into `depsHash`.
 #   - the binary: scala-cli without network (`--offline`), from a copy of that cache.
 #     With `tests`, the build then runs the unit tests (`scala-cli test`, the files
-#     `*.test.scala` in `dirs`), and fails when one fails.
+#     `*.test.scala` in `dirs`), and fails when one fails. Not on macOS: see `doCheck`.
 {
   lib,
   clangStdenv,
@@ -32,7 +32,8 @@
   description,
   # The C libraries that the program links (zlib for java.util.zip, ...).
   buildInputs ? [ ],
-  # Whether the build runs the unit tests. `deps` then also has their libraries.
+  # Whether the build runs the unit tests (not on macOS). `deps` then also has their
+  # libraries, also on macOS, so that `depsHash` is the same on all systems.
   tests ? false,
 }@args:
 let
@@ -159,7 +160,16 @@ clangStdenv.mkDerivation {
     runHook postBuild
   '';
 
-  doCheck = tests;
+  # Not on macOS. `scala-cli test` and the test binary talk over a socket on localhost
+  # (Scala Native's test adapter). The macOS build sandbox of Nix blocks this:
+  #   - Without `__darwinAllowLocalNetworking`, scala-cli cannot bind its socket.
+  #   - With it, the sandbox allows only connections to "localhost". The test binary
+  #     connects to "127.0.0.1" through an IPv6 socket, thus to ::ffff:127.0.0.1. That
+  #     address does not match, and the connection fails with EPERM.
+  # A native binary has no `-D` for java.net.preferIPv4Stack, thus the build cannot
+  # change this. The Linux builds run the same tests. Run them on macOS again when
+  # Scala Native's TestMain connects to an address that the sandbox allows.
+  doCheck = tests && !clangStdenv.hostPlatform.isDarwin;
 
   checkPhase = ''
     runHook preCheck

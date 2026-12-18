@@ -67,17 +67,35 @@ jobs:
         with:
           extra-conf: ${{ env.NIX_CACHE_CONF }}
 
+      # The Nix of the runner, to compare with a local build when only CI fails.
+      - name: Show the version and the build sandbox of Nix
+        run: |
+          nix --version
+          nix config show sandbox
+
+      # --keep-failed keeps the build directory of a failed build for the next step.
       - name: Build, copy into a binary cache in files, and sign
         env:
           NIX_SIGNING_KEY: ${{ secrets.NIX_SIGNING_KEY }}
         run: |
-          nix build --no-link .#default .#agent-sandbox .#nono
+          nix build --no-link --keep-failed .#default .#agent-sandbox .#nono
           paths=$(nix path-info --recursive .#default .#agent-sandbox .#nono)
           nix copy --to "file://$PWD/cache?compression=zstd" $paths
           key=$(mktemp)
           printf '%s' "$NIX_SIGNING_KEY" > "$key"
           nix store sign --store "file://$PWD/cache" --key-file "$key" $paths
           rm -f "$key"
+
+      # The log of a failed build has only its last lines. scala-cli writes the full stack
+      # trace of an error to a file in the build directory, which the build user owns.
+      # Nix keeps that directory in /nix/var/nix/builds or in the temporary directory. This
+      # changes with the version of Nix.
+      - name: Show the stack traces of scala-cli of a failed build
+        if: failure()
+        run: |
+          sudo find /nix/var/nix/builds /tmp /private/tmp \
+            -path '*/.scala-build/stacktraces/*.log' \
+            -print -exec cat {} \; 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
