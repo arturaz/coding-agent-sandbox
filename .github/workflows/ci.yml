@@ -61,14 +61,15 @@ jobs:
           done
           nix build --no-link -L "${installables[@]}"
 
-  # The flake evaluates with each kind of Nix, also without flakes (default.nix).
+  # The flake evaluates with each kind of Nix, also without flakes (default.nix). Linux
+  # is sufficient: `--all-systems` also evaluates the outputs of Darwin, and the job
+  # `check` builds them on macOS.
   flavors:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, macos-latest]
         nix: [cppnix, determinate, lix]
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
